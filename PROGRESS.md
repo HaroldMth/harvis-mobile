@@ -12,9 +12,22 @@
 - `lib/state/profiles.dart`: secure multi-desktop profile store (memory store for tests).
 - `lib/state/controller.dart`: `HarvController` + `AppScope` — life cycle phases, pairing with TLS pin check, SSE catch-up, sessions, live streaming overlay, permissions/forms, revert, worktrees, MCP, notifications, offline cache/outbox.
 - `lib/services/platform_services.dart`: notifications, TTS, haptics, share, permissions (noop for tests).
-- 8 controller tests + 21 protocol tests passing; `dart analyze lib test` clean.
+- 8 controller tests + 21 protocol tests passing.
+
+## Slice 3 — UI (done)
+- `lib/ui/pairing.dart`: splash, pairing (QR scanner, 6-digit code, direct URL/token, TLS pin trust dialog, multi-desktop list, Sandbox), error states (protocol mismatch, revoked, TLS mismatch, failure) with diagnostics.
+- `lib/ui/chat.dart`: shell with drawer/sidebar + bottom nav, sessions list (search, pin, archive, rename, delete, fork, export), welcome home, timeline, composer (drafts, Steer/Queue, `/` commands, `@` file mentions, `/btw`, camera/gallery/file attachments, mic recording with waveform + playback + transcribe), model/agent/plan/worktree/permission sheets.
+- `lib/ui/timeline.dart`: markdown + code blocks, thinking timer, tool cards (shell stop + fullscreen, file +/- diff jump, vision thumbnails, subagents), permission cards with countdown + details, question cards, long-press sheet (copy/TTS/fork/undo/share).
+- `lib/ui/files.dart`: file browser, file viewer, session diffs and git diffs (unified + side-by-side).
+- `lib/ui/terminal.dart`: xterm WebSocket PTY with tabs, search highlights, extra keys bar.
+- `lib/ui/desktop.dart`: companion stats, screenshot pinch-zoom + tap-to-click, remote input, volume/brightness sliders, media controls, daemons/logs/stop.
+- `lib/ui/settings.dart`: themes, text scale, delivery, haptics, notifications, quiet hours, TTS, desktops, cache clear, usage charts, catalog, diagnostics.
+- `lib/services/audio.dart`: recorder + player.
+- 5 widget tests; `flutter analyze` clean; 34 tests passing.
+
+## Slice 4 — Desktop companion (done)
+- `~/HARVIS/brain/mobile_companion.py`: authenticated companion on port 18792 (pairing codes, stats, daemons/logs/stop, screenshot, remote input, media/volume/brightness). State in `~/.harvis/companion.json`.
+- `~/HARVIS/tests/test_mobile_companion.py`: 12 pytest tests passing.
 
 ## Next
-- Slice 3: UI (shell, sessions drawer, timeline, composer, cards, screens).
-- Slice 4: Settings, pairing/QR, error states, files, terminal, desktop control.
-- Slice 5: HARVIS companion helper + pytest; APK build and device check.
+- Build debug APK, install on phone, verify launch.
