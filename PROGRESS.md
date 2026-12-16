@@ -1,21 +1,20 @@
 # HARVIS Mobile — Progress
 
-Recode of the Flutter app around a real OpenCode transport (HTTP + SSE + WebSocket PTY),
-with a toggleable Offline/Sandbox simulator implementing the same transport contract.
+## Slice 1 — Protocol & transports (done)
+- Models, SSE parser/reconnector, unified diff parser, transport contract.
+- `HttpOpenCodeTransport` (Basic auth, TLS pinning, SSE, WS PTY) and full `SimulatorTransport` sandbox.
+- `HarvCompanionClient` for the HARVIS desktop companion.
+- 21 protocol tests passing.
 
-## Done
-- Slice 1 — Protocol layer (`lib/protocol/`):
-  - Typed models for sessions, messages (text/reasoning/tool), permissions, forms, inbox, PTY, VCS, worktrees, MCP, models/agents/skills, context usage, stats, export.
-  - `SseParser`, `decodeEventFrame`, `Backoff`, `SseReconnector` (exponential backoff + jitter, catch-up sync on reconnect).
-  - Unified diff parser (`parseUnifiedDiff`, side-by-side rows).
-  - `OpenCodeTransport` interface; `HttpOpenCodeTransport` (Basic auth with `opencode:<token>`, `/api/info`, `/api/pair`, `/auth/connect/:code`, `/api/session/*`, permissions, forms, fs, vcs, worktrees, PTY WebSocket, voice, models, MCP).
-  - `SimulatorTransport` (offline sandbox with scripted streaming runs, permission gate, question forms, queue/steer, interrupt, revert, sandbox PTY).
-  - `HarvCompanionClient` for HARVIS desktop companion endpoints.
-  - 21 tests passing (`test/protocol_test.dart`).
+## Slice 2 — State layer (done)
+- `lib/core/theme.dart`: 5 themes (HARVIS Dark, OpenCode Classic, OLED Black, High-Contrast Dark, Light).
+- `lib/state/settings.dart`: persisted themes, text scale, delivery, quiet hours, TTS, haptics, drafts, pins, outbox.
+- `lib/state/profiles.dart`: secure multi-desktop profile store (memory store for tests).
+- `lib/state/controller.dart`: `HarvController` + `AppScope` — life cycle phases, pairing with TLS pin check, SSE catch-up, sessions, live streaming overlay, permissions/forms, revert, worktrees, MCP, notifications, offline cache/outbox.
+- `lib/services/platform_services.dart`: notifications, TTS, haptics, share, permissions (noop for tests).
+- 8 controller tests + 21 protocol tests passing; `dart analyze lib test` clean.
 
 ## Next
-- Slice 2 — App state/controller (profiles, pairing, sessions, live reducer, drafts, offline cache).
-- Slice 3 — Responsive shell, themes, splash, pairing, home, sessions.
-- Slice 4 — Streaming chat, cards, composer, command/file/mention sheets.
-- Slice 5 — Files/diffs, xterm PTY, desktop control, settings, notifications.
-- Slice 6 — Android APK, device verification, HARVIS companion + pytest, push.
+- Slice 3: UI (shell, sessions drawer, timeline, composer, cards, screens).
+- Slice 4: Settings, pairing/QR, error states, files, terminal, desktop control.
+- Slice 5: HARVIS companion helper + pytest; APK build and device check.
