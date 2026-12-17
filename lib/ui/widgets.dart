@@ -90,25 +90,26 @@ class Panel extends StatelessWidget {
   final Color? color;
   final VoidCallback? onTap;
   final Border? border;
-  const Panel({super.key, required this.child, this.padding = const EdgeInsets.all(12), this.color, this.onTap, this.border});
+  final double radius;
+  const Panel({super.key, required this.child, this.padding = const EdgeInsets.all(12), this.color, this.onTap, this.border, this.radius = 12});
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final radius = BorderRadius.circular(12);
+    final borderRadius = BorderRadius.circular(radius);
     // Paint the background through Material, not a DecoratedBox: ListTile
     // asserts (in debug builds) when it sits under a coloured DecoratedBox,
     // and ink splashes must land on Material to be visible.
     final box = Container(
       padding: padding,
       decoration: BoxDecoration(
-        borderRadius: radius,
+        borderRadius: borderRadius,
         border: border ?? Border.all(color: c.border),
       ),
       child: child,
     );
     return Material(
       color: color ?? c.surface,
-      borderRadius: radius,
+      borderRadius: borderRadius,
       clipBehavior: Clip.antiAlias,
       child: onTap == null ? box : InkWell(onTap: onTap, child: box),
     );
@@ -228,23 +229,49 @@ void copyWithToast(BuildContext context, String text, {String label = 'Copied'})
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(label), duration: const Duration(milliseconds: 1200), behavior: SnackBarBehavior.floating));
 }
 
-class CodeBlockView extends StatelessWidget {
+class CodeBlockView extends StatefulWidget {
   final String code;
   final String? language;
   final bool dense;
   const CodeBlockView(this.code, {super.key, this.language, this.dense = false});
   @override
+  State<CodeBlockView> createState() => _CodeBlockViewState();
+}
+
+class _CodeBlockViewState extends State<CodeBlockView> {
+  bool _wrap = false;
+
+  @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final lang = (language ?? '').trim();
+    final lang = (widget.language ?? '').trim();
+    final trimmed = widget.code.trimRight();
+    final lineCount = '\n'.allMatches(trimmed).length + 1;
+    final content = SelectableText(
+      trimmed,
+      style: monoStyle(context, size: 12, height: 1.4),
+    );
+    Widget viewer = _wrap
+        ? content
+        : SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: content,
+          );
+    if (lineCount > 24) {
+      viewer = ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 340),
+        child: SingleChildScrollView(child: viewer),
+      );
+    }
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 6),
-      decoration: BoxDecoration(color: c.codeBackground, borderRadius: BorderRadius.circular(10), border: Border.all(color: c.border)),
+      decoration: BoxDecoration(color: c.codeBackground, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.border)),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
-            padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
+            padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
             decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border))),
             child: Row(
               children: [
@@ -252,24 +279,30 @@ class CodeBlockView extends StatelessWidget {
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   iconSize: 16,
+                  tooltip: _wrap ? 'Horizontal scroll' : 'Wrap lines',
+                  onPressed: () => setState(() => _wrap = !_wrap),
+                  icon: Icon(_wrap ? Icons.wrap_text_rounded : Icons.view_column_outlined, color: _wrap ? c.primary : c.textMuted),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  iconSize: 16,
                   tooltip: 'Copy',
-                  onPressed: () => copyWithToast(context, code, label: 'Code copied'),
+                  onPressed: () => copyWithToast(context, widget.code, label: 'Code copied'),
                   icon: Icon(Icons.copy_rounded, color: c.textMuted),
                 ),
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   iconSize: 17,
                   tooltip: 'Fullscreen',
-                  onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FullscreenCodePage(code: code, language: lang))),
+                  onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FullscreenCodePage(code: widget.code, language: lang))),
                   icon: Icon(Icons.open_in_full_rounded, color: c.textMuted),
                 ),
               ],
             ),
           ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: EdgeInsets.all(dense ? 8 : 10),
-            child: SelectableText(code.trimRight(), style: monoStyle(context, size: 12.5, height: 1.45)),
+          Padding(
+            padding: EdgeInsets.all(widget.dense ? 8 : 10),
+            child: viewer,
           ),
         ],
       ),
@@ -305,23 +338,62 @@ class FullscreenCodePage extends StatelessWidget {
   }
 }
 
-/// Converts markdown to Flutter widgets. Fenced code blocks are split out
-/// and rendered with [CodeBlockView] (copy + fullscreen); the rest uses
+/// Converts markdown to Flutter widgets. Fenced code blocks and un-fenced
+/// ASCII/box-drawing diagrams are split out and rendered with [CodeBlockView]
+/// (horizontal scroll + wrap toggle + copy + fullscreen); the rest uses
 /// flutter_markdown with GFM tables and custom styling.
 class MarkdownBlock extends StatelessWidget {
   final String data;
   final bool selectable;
   const MarkdownBlock(this.data, {super.key, this.selectable = true});
 
+  static final _boxChars = RegExp(r'[┌┐└┘├┤┬┴┼─│╔╗╚╝╠╣╦╩╬═║█▓▒░▄▀■▲▼◄►]');
+  static final _asciiArtLine = RegExp(r'^\s*(?:[+|/\\][-=+*|/\\\s]{3,}|.*-->.*|.*<--.*|\s{2,}[-=]{4,})\s*$');
+  static final Map<String, List<({bool code, String lang, String text})>> _splitCache = {};
+
   static List<({bool code, String lang, String text})> splitFences(String input) {
+    final cached = _splitCache[input];
+    if (cached != null) return cached;
     final out = <({bool code, String lang, String text})>[];
     final lines = input.split('\n');
     String? fence;
     String lang = '';
     final buf = <String>[];
+
+    void flushPlainLines(List<String> plain) {
+      var i = 0;
+      final textBuf = <String>[];
+      void emitText() {
+        final t = textBuf.join('\n');
+        if (t.trim().isNotEmpty) out.add((code: false, lang: '', text: t));
+        textBuf.clear();
+      }
+
+      while (i < plain.length) {
+        final l = plain[i];
+        final isBox = _boxChars.hasMatch(l);
+        if (isBox || _asciiArtLine.hasMatch(l)) {
+          var j = i + 1;
+          while (j < plain.length && (_boxChars.hasMatch(plain[j]) || _asciiArtLine.hasMatch(plain[j]) || (plain[j].trim().isEmpty && j + 1 < plain.length && _boxChars.hasMatch(plain[j + 1])))) {
+            j++;
+          }
+          final run = j - i;
+          if (run >= 2 || (isBox && l.runes.length >= 6)) {
+            emitText();
+            out.add((code: true, lang: 'ascii', text: plain.sublist(i, j).join('\n')));
+            i = j;
+            continue;
+          }
+        }
+        textBuf.add(l);
+        i++;
+      }
+      emitText();
+    }
+
     void flushText() {
-      final t = buf.join('\n');
-      if (t.trim().isNotEmpty) out.add((code: false, lang: '', text: t));
+      if (buf.isEmpty) return;
+      flushPlainLines(List<String>.from(buf));
       buf.clear();
     }
 
@@ -352,6 +424,8 @@ class MarkdownBlock extends StatelessWidget {
     } else {
       flushText();
     }
+    if (_splitCache.length > 80) _splitCache.clear();
+    if (input.length > 60) _splitCache[input] = out;
     return out;
   }
 
@@ -547,6 +621,21 @@ class _SideRowView extends StatelessWidget {
   }
 }
 
+final Map<String, Uint8List> _imageCache = {};
+
+/// Decodes a data: URL once, so rebuilds reuse the same bytes.
+Uint8List? decodeDataUrlCached(String uri) {
+  final hit = _imageCache[uri];
+  if (hit != null) return hit;
+  try {
+    final bytes = base64Decode(uri.substring(uri.indexOf(',') + 1));
+    if (_imageCache.length >= 24) _imageCache.remove(_imageCache.keys.first);
+    return _imageCache[uri] = bytes;
+  } catch (_) {
+    return null;
+  }
+}
+
 /// Pinch-to-zoom image for screenshots, vision thumbnails and attachments.
 class PinchableImage extends StatelessWidget {
   final Uint8List? bytes;
@@ -557,11 +646,7 @@ class PinchableImage extends StatelessWidget {
     if (bytes != null) return bytes;
     final d = dataUrl;
     if (d == null || !d.contains(',')) return null;
-    try {
-      return base64Decode(d.substring(d.indexOf(',') + 1));
-    } catch (_) {
-      return null;
-    }
+    return decodeDataUrlCached(d);
   }
 
   @override
@@ -647,6 +732,71 @@ Future<bool?> confirmDialog(BuildContext context, {required String title, requir
       ],
     ),
   );
+}
+
+/// Shows a single-field text prompt dialog that owns and disposes its own
+/// [TextEditingController] after the dialog's exit animation unmounts it.
+Future<String?> promptTextDialog(
+  BuildContext context, {
+  required String title,
+  String initialValue = '',
+  String? hintText,
+  String confirm = 'Save',
+}) {
+  return showDialog<String>(
+    context: context,
+    builder: (_) => _TextPromptDialog(
+      title: title,
+      initialValue: initialValue,
+      hintText: hintText,
+      confirm: confirm,
+    ),
+  );
+}
+
+class _TextPromptDialog extends StatefulWidget {
+  final String title;
+  final String initialValue;
+  final String? hintText;
+  final String confirm;
+  const _TextPromptDialog({
+    required this.title,
+    required this.initialValue,
+    this.hintText,
+    required this.confirm,
+  });
+  @override
+  State<_TextPromptDialog> createState() => _TextPromptDialogState();
+}
+
+class _TextPromptDialogState extends State<_TextPromptDialog> {
+  late final TextEditingController _ctrl = TextEditingController(text: widget.initialValue);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return AlertDialog(
+      backgroundColor: c.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: c.border)),
+      title: Text(widget.title),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        decoration: widget.hintText == null ? null : InputDecoration(hintText: widget.hintText),
+        onSubmitted: (v) => Navigator.pop(context, v),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, _ctrl.text), child: Text(widget.confirm)),
+      ],
+    );
+  }
 }
 
 String formatRelative(int ms) {

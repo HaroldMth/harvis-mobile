@@ -170,4 +170,66 @@ class HarvCompanionClient {
   Future<void> setVolume(int level) async => _json('POST', '/companion/desktop/volume', body: {'level': level});
   Future<void> setBrightness(int level) async => _json('POST', '/companion/desktop/brightness', body: {'level': level});
   Future<void> mediaAction(String action) async => _json('POST', '/companion/desktop/media', body: {'action': action});
+
+  Future<bool> health() async {
+    try {
+      final r = await _json('GET', '/health');
+      return r['ok'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String> writeFile(
+    String path, {
+    String? directory,
+    required String content,
+    String encoding = 'utf-8',
+  }) async {
+    final r = await _json(
+      'POST',
+      '/companion/fs/write',
+      body: {
+        'path': path,
+        if (directory != null && directory.isNotEmpty) 'directory': directory,
+        'content': content,
+        'encoding': encoding,
+      },
+    );
+    return '${r['path'] ?? path}';
+  }
+
+  Future<void> mkdir(String path, {String? directory}) async {
+    await _json(
+      'POST',
+      '/companion/fs/mkdir',
+      body: {
+        'path': path,
+        if (directory != null && directory.isNotEmpty) 'directory': directory,
+      },
+    );
+  }
+
+  Future<void> deletePath(String path, {String? directory}) async {
+    await _json(
+      'POST',
+      '/companion/fs/delete',
+      body: {
+        'path': path,
+        if (directory != null && directory.isNotEmpty) 'directory': directory,
+      },
+    );
+  }
+
+  Future<String> transcribeAudio(List<int> bytes, {String ext = 'm4a'}) async {
+    final r = await _json(
+      'POST',
+      '/companion/stt',
+      body: {
+        'audio': base64Encode(bytes),
+        'ext': ext,
+      },
+    );
+    return '${r['text'] ?? ''}';
+  }
 }

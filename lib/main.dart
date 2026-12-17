@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -16,6 +18,6 @@ Future<void> main() async {
   ErrorWidget.builder = (details) => RecoverableBuildError(details: details);
   final settings = await AppSettings.load();
   final controller = HarvController(settings: settings, profileStore: SecureProfileStore());
-  await controller.init();
+  unawaited(controller.init());
   runApp(HarvisApp(controller: controller));
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -8,15 +10,40 @@ import 'widgets.dart';
 
 class SplashScreen extends StatefulWidget {
   final String? message;
-  const SplashScreen({super.key, this.message});
+  final double progress;
+  final String? targetUrl;
+  final bool hasOfflineCache;
+  final VoidCallback? onUseOfflineCache;
+  final VoidCallback? onSwitchDesktop;
+  const SplashScreen({
+    super.key,
+    this.message,
+    this.progress = 0.15,
+    this.targetUrl,
+    this.hasOfflineCache = false,
+    this.onUseOfflineCache,
+    this.onSwitchDesktop,
+  });
   @override
   State<SplashScreen> createState() => _SplashScreenState();
 }
 
 class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderStateMixin {
   late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500))..repeat(reverse: true);
+  Timer? _elapsedTimer;
+  int _seconds = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() => _seconds++);
+    });
+  }
+
   @override
   void dispose() {
+    _elapsedTimer?.cancel();
     _pulse.dispose();
     super.dispose();
   }
@@ -27,22 +54,70 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
     return Scaffold(
       body: SafeArea(
         child: Center(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const AsciiHarvisHero(),
-                const SizedBox(height: 14),
-                FadeTransition(
-                  opacity: Tween<double>(begin: 0.4, end: 1).animate(_pulse),
-                  child: Text('HARVIS MOBILE · OPENCODE REMOTE', style: monoStyle(context, size: 11, color: c.textMuted, weight: FontWeight.w600)),
-                ),
-                const SizedBox(height: 28),
-                SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.2, color: c.primary)),
-                const SizedBox(height: 12),
-                Text(widget.message ?? 'Waking up…', textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: c.textMuted)),
-              ],
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const AsciiHarvisHero(),
+                  const SizedBox(height: 12),
+                  FadeTransition(
+                    opacity: Tween<double>(begin: 0.45, end: 1).animate(_pulse),
+                    child: Text('HARVIS MOBILE · OPENCODE REMOTE', style: monoStyle(context, size: 11, color: c.textMuted, weight: FontWeight.w600)),
+                  ),
+                  const SizedBox(height: 24),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween<double>(begin: 0.05, end: widget.progress.clamp(0.05, 1.0)),
+                      duration: const Duration(milliseconds: 280),
+                      curve: Curves.easeOutCubic,
+                      builder: (context, value, _) => LinearProgressIndicator(
+                        value: value,
+                        minHeight: 4,
+                        backgroundColor: c.surfaceRaised,
+                        color: c.primary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(widget.message ?? 'Starting HARVIS…', textAlign: TextAlign.center, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: c.text)),
+                  if (widget.targetUrl != null && widget.targetUrl!.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      '${widget.targetUrl}${_seconds >= 2 ? ' · ${_seconds}s' : ''}',
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: monoStyle(context, size: 11, color: c.textMuted),
+                    ),
+                  ],
+                  if (_seconds >= 2 && (widget.onUseOfflineCache != null || widget.onSwitchDesktop != null)) ...[
+                    const SizedBox(height: 20),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        if (widget.hasOfflineCache && widget.onUseOfflineCache != null)
+                          OutlinedButton.icon(
+                            onPressed: widget.onUseOfflineCache,
+                            icon: const Icon(Icons.offline_pin_outlined, size: 16),
+                            label: const Text('Use offline cache'),
+                          ),
+                        if (widget.onSwitchDesktop != null)
+                          TextButton.icon(
+                            onPressed: widget.onSwitchDesktop,
+                            icon: const Icon(Icons.swap_horiz_rounded, size: 16),
+                            label: const Text('Switch desktop'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ),
@@ -186,7 +261,7 @@ class _PairingScreenState extends State<PairingScreen> {
     final c = AppScope.of(context);
     final colors = context.colors;
     final err = _error ?? c.lastPairingError;
-    final soft = MediaQuery.of(context).size.width > 720;
+    final soft = MediaQuery.sizeOf(context).width > 720;
     return Scaffold(
       body: SafeArea(
         child: Center(
@@ -435,7 +510,7 @@ class _QrScannerSheetState extends State<_QrScannerSheet> {
   Widget build(BuildContext context) {
     final c = context.colors;
     return SizedBox(
-      height: MediaQuery.of(context).size.height * 0.72,
+      height: MediaQuery.sizeOf(context).height * 0.72,
       child: Column(
         children: [
           const SheetHeader('Scan pairing QR', subtitle: 'Point the camera at the QR on the HARVIS desktop'),

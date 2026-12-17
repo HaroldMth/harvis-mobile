@@ -21,6 +21,11 @@ class AppSettings extends ChangeNotifier {
   bool haptics;
   bool notificationsEnabled;
   bool reduceMotion;
+  bool useBuiltinKeyboard;
+  String preferredShell;
+  double terminalFontSize;
+  String defaultAgent;
+  String? defaultModelRef;
   String workspace;
   String lastProfileId;
   final Map<String, String> drafts;
@@ -39,6 +44,11 @@ class AppSettings extends ChangeNotifier {
     required this.haptics,
     required this.notificationsEnabled,
     required this.reduceMotion,
+    required this.useBuiltinKeyboard,
+    required this.preferredShell,
+    required this.terminalFontSize,
+    required this.defaultAgent,
+    required this.defaultModelRef,
     required this.workspace,
     required this.lastProfileId,
     required this.drafts,
@@ -56,6 +66,11 @@ class AppSettings extends ChangeNotifier {
   static const _kHaptics = 'harvis.haptics';
   static const _kNotify = 'harvis.notifications';
   static const _kReduce = 'harvis.reduceMotion';
+  static const _kBuiltinKeyboard = 'harvis.builtinKeyboard';
+  static const _kPreferredShell = 'harvis.preferredShell';
+  static const _kTerminalFont = 'harvis.terminalFontSize';
+  static const _kDefaultAgent = 'harvis.defaultAgent';
+  static const _kDefaultModel = 'harvis.defaultModel';
   static const _kWorkspace = 'harvis.workspace';
   static const _kLastProfile = 'harvis.lastProfile';
   static const _kDrafts = 'harvis.drafts';
@@ -90,6 +105,11 @@ class AppSettings extends ChangeNotifier {
       haptics: p.getBool(_kHaptics) ?? true,
       notificationsEnabled: p.getBool(_kNotify) ?? true,
       reduceMotion: p.getBool(_kReduce) ?? false,
+      useBuiltinKeyboard: p.getBool(_kBuiltinKeyboard) ?? false,
+      preferredShell: p.getString(_kPreferredShell) ?? 'fish',
+      terminalFontSize: (p.getDouble(_kTerminalFont) ?? 12.5).clamp(9.0, 24.0),
+      defaultAgent: p.getString(_kDefaultAgent) ?? 'build',
+      defaultModelRef: p.getString(_kDefaultModel),
       workspace: p.getString(_kWorkspace) ?? '/home/harold/HARVIS',
       lastProfileId: p.getString(_kLastProfile) ?? '',
       drafts: drafts,
@@ -109,6 +129,15 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setBool(_kHaptics, haptics);
     await _prefs.setBool(_kNotify, notificationsEnabled);
     await _prefs.setBool(_kReduce, reduceMotion);
+    await _prefs.setBool(_kBuiltinKeyboard, useBuiltinKeyboard);
+    await _prefs.setString(_kPreferredShell, preferredShell);
+    await _prefs.setDouble(_kTerminalFont, terminalFontSize);
+    await _prefs.setString(_kDefaultAgent, defaultAgent);
+    if (defaultModelRef != null && defaultModelRef!.isNotEmpty) {
+      await _prefs.setString(_kDefaultModel, defaultModelRef!);
+    } else {
+      await _prefs.remove(_kDefaultModel);
+    }
     await _prefs.setString(_kWorkspace, workspace);
     await _prefs.setString(_kLastProfile, lastProfileId);
     await _prefs.setStringList(_kPinned, pinnedSessions);
@@ -169,6 +198,36 @@ class AppSettings extends ChangeNotifier {
     _save();
   }
 
+  void setUseBuiltinKeyboard(bool on) {
+    useBuiltinKeyboard = on;
+    notifyListeners();
+    _save();
+  }
+
+  void setPreferredShell(String shell) {
+    preferredShell = shell;
+    notifyListeners();
+    _save();
+  }
+
+  void setTerminalFontSize(double size) {
+    terminalFontSize = size.clamp(9.0, 24.0);
+    notifyListeners();
+    _save();
+  }
+
+  void setDefaultAgent(String agent) {
+    defaultAgent = agent;
+    notifyListeners();
+    _save();
+  }
+
+  void setDefaultModelRef(String? ref) {
+    defaultModelRef = ref;
+    notifyListeners();
+    _save();
+  }
+
   void setWorkspace(String dir) {
     workspace = dir;
     notifyListeners();
@@ -199,7 +258,6 @@ class AppSettings extends ChangeNotifier {
       if (drafts[sessionId] == text) return;
       drafts[sessionId] = text;
     }
-    notifyListeners();
     _prefs.setString(_kDrafts, jsonEncode(drafts));
   }
 

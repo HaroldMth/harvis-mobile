@@ -133,6 +133,7 @@ abstract class OpenCodeTransport {
   // Files, VCS, worktrees
   Future<List<FsEntry>> listFs(String path, {String? directory});
   Future<String> readFs(String path, {String? directory});
+  Future<List<int>> readFsBytes(String path, {String? directory});
   Future<List<FsEntry>> findFs(String query, {String? directory, int limit = 30});
   Future<VcsInfo> vcs({String? directory});
   Future<List<VcsFileStatus>> vcsStatus({String? directory});

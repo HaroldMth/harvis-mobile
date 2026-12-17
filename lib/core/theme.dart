@@ -38,6 +38,8 @@ class HarvisColors extends ThemeExtension<HarvisColors> {
     required this.dangerSoft,
     required this.codeBackground,
     required this.overlay,
+    required this.userBubble,
+    required this.userBubbleBorder,
     required this.brightness,
   });
 
@@ -62,30 +64,34 @@ class HarvisColors extends ThemeExtension<HarvisColors> {
   final Color dangerSoft;
   final Color codeBackground;
   final Color overlay;
+  final Color userBubble;
+  final Color userBubbleBorder;
   final Brightness brightness;
 
   static const harvisDark = HarvisColors(
-    background: Color(0xFF0F1117),
-    surface: Color(0xFF161B22),
-    surfaceRaised: Color(0xFF1B222C),
-    surfaceHigh: Color(0xFF222A36),
-    border: Color(0xFF21262D),
-    borderStrong: Color(0xFF30363D),
-    text: Color(0xFFE6EDF3),
-    textMuted: Color(0xFF8B949E),
-    textFaint: Color(0xFF5B6470),
-    primary: Color(0xFF58A6FF),
-    primarySoft: Color(0x2658A6FF),
-    onPrimary: Color(0xFF06121F),
-    secondary: Color(0xFFBC8CFF),
-    success: Color(0xFF3FB950),
-    successSoft: Color(0x263FB950),
-    warning: Color(0xFFD29922),
-    warningSoft: Color(0x26D29922),
-    danger: Color(0xFFF85149),
-    dangerSoft: Color(0x26F85149),
-    codeBackground: Color(0xFF0B0E14),
-    overlay: Color(0xB3000000),
+    background: Color(0xFF000000),
+    surface: Color(0xFF0A0A0A),
+    surfaceRaised: Color(0xFF141414),
+    surfaceHigh: Color(0xFF1E1E1E),
+    border: Color(0xFF2C2C2C),
+    borderStrong: Color(0xFF424242),
+    text: Color(0xFFF2F2F2),
+    textMuted: Color(0xFF8B8B8B),
+    textFaint: Color(0xFF666666),
+    primary: Color(0xFFFFCC00),
+    primarySoft: Color(0x2EFFCC00),
+    onPrimary: Color(0xFF000000),
+    secondary: Color(0xFF00E5FF),
+    success: Color(0xFF22C55E),
+    successSoft: Color(0x2622C55E),
+    warning: Color(0xFFF59E0B),
+    warningSoft: Color(0x26F59E0B),
+    danger: Color(0xFFEF4444),
+    dangerSoft: Color(0x26EF4444),
+    codeBackground: Color(0xFF080808),
+    overlay: Color(0xCC000000),
+    userBubble: Color(0xFF221D02),
+    userBubbleBorder: Color(0xFF5C5010),
     brightness: Brightness.dark,
   );
 
@@ -111,6 +117,8 @@ class HarvisColors extends ThemeExtension<HarvisColors> {
     dangerSoft: Color(0x26F87171),
     codeBackground: Color(0xFF0F0F0F),
     overlay: Color(0xB3000000),
+    userBubble: Color(0xFF211711),
+    userBubbleBorder: Color(0xFF5C3B28),
     brightness: Brightness.dark,
   );
 
@@ -136,6 +144,8 @@ class HarvisColors extends ThemeExtension<HarvisColors> {
     dangerSoft: Color(0x26FF6775),
     codeBackground: Color(0xFF050608),
     overlay: Color(0xCC000000),
+    userBubble: Color(0xFF0B192E),
+    userBubbleBorder: Color(0xFF224D82),
     brightness: Brightness.dark,
   );
 
@@ -161,31 +171,35 @@ class HarvisColors extends ThemeExtension<HarvisColors> {
     dangerSoft: Color(0x40FF3B3B),
     codeBackground: Color(0xFF000000),
     overlay: Color(0xE6000000),
+    userBubble: Color(0xFF1D1900),
+    userBubbleBorder: Color(0xFFFFD400),
     brightness: Brightness.dark,
   );
 
   static const light = HarvisColors(
-    background: Color(0xFFF6F8FA),
-    surface: Color(0xFFFFFFFF),
-    surfaceRaised: Color(0xFFF0F3F6),
-    surfaceHigh: Color(0xFFE7ECF1),
-    border: Color(0xFFD0D7DE),
-    borderStrong: Color(0xFFAFB8C1),
-    text: Color(0xFF1F2328),
-    textMuted: Color(0xFF57606A),
-    textFaint: Color(0xFF808A94),
-    primary: Color(0xFF0969DA),
-    primarySoft: Color(0x1F0969DA),
+    background: Color(0xFFFFFFFF),
+    surface: Color(0xFFF7F7F7),
+    surfaceRaised: Color(0xFFEFEFEF),
+    surfaceHigh: Color(0xFFE4E4E4),
+    border: Color(0xFFDDDDDD),
+    borderStrong: Color(0xFFB5B5B5),
+    text: Color(0xFF111111),
+    textMuted: Color(0xFF666666),
+    textFaint: Color(0xFF888888),
+    primary: Color(0xFF8A6D00),
+    primarySoft: Color(0x1F8A6D00),
     onPrimary: Color(0xFFFFFFFF),
-    secondary: Color(0xFF6F42C1),
-    success: Color(0xFF1A7F37),
-    successSoft: Color(0x1F1A7F37),
-    warning: Color(0xFF9A6700),
-    warningSoft: Color(0x1F9A6700),
-    danger: Color(0xFFCF222E),
-    dangerSoft: Color(0x1FCF222E),
-    codeBackground: Color(0xFF0D1117),
+    secondary: Color(0xFF0969DA),
+    success: Color(0xFF16A34A),
+    successSoft: Color(0x1F16A34A),
+    warning: Color(0xFFB45309),
+    warningSoft: Color(0x1FB45309),
+    danger: Color(0xFFDC2626),
+    dangerSoft: Color(0x1FDC2626),
+    codeBackground: Color(0xFFF5F5F5),
     overlay: Color(0x66000000),
+    userBubble: Color(0xFFFFF6CC),
+    userBubbleBorder: Color(0xFFE6CF66),
     brightness: Brightness.light,
   );
 
@@ -220,6 +234,8 @@ class HarvisColors extends ThemeExtension<HarvisColors> {
         dangerSoft: dangerSoft,
         codeBackground: codeBackground,
         overlay: overlay,
+        userBubble: userBubble,
+        userBubbleBorder: userBubbleBorder,
         brightness: brightness,
       );
 

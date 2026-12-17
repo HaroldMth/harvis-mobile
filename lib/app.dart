@@ -12,11 +12,28 @@ class HarvisApp extends StatefulWidget {
   State<HarvisApp> createState() => _HarvisAppState();
 }
 
-class _HarvisAppState extends State<HarvisApp> {
+class _HarvisAppState extends State<HarvisApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    widget.controller.setAppForeground(state == AppLifecycleState.resumed);
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([widget.controller, widget.controller.settings]),
+      listenable: widget.controller.settings,
       builder: (context, _) {
         final settings = widget.controller.settings;
         final theme = HarvisTheme.build(settings.theme);
@@ -50,36 +67,54 @@ class RecoverableBuildError extends StatelessWidget {
   const RecoverableBuildError({super.key, required this.details});
   @override
   Widget build(BuildContext context) {
-    // Never look up Theme, MediaQuery, AppScope or any other inherited widget
-    // here. ErrorWidget.builder runs while the tree is already broken, and an
-    // inherited dependency registered from this widget trips the framework
-    // assertion "_dependents.isEmpty" when the failed subtree is replaced.
+    // Never look up ancestor InheritedWidgets (Theme, MediaQuery, AppScope,
+    // DefaultTextStyle, DefaultSelectionStyle, IconTheme) here. ErrorWidget.builder
+    // runs while the tree is already broken, and an inherited dependency on a
+    // tearing-down ancestor trips InheritedElement._dependents.isEmpty.
     String message;
     try {
       message = details.exceptionAsString().split('\n').first;
     } catch (_) {
       message = 'Unknown error';
     }
-    return Directionality(
-      textDirection: TextDirection.ltr,
-      child: Material(
-        color: const Color(0xFF1A0D0F),
-        child: Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(color: const Color(0xFF2A1215), borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0x66FF6B6B))),
-          child: Row(
-            children: [
-              const Icon(Icons.warning_amber_rounded, color: Color(0xFFFF6B6B), size: 18),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'This section could not be drawn. $message',
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Color(0xFFFFD7D9), fontSize: 12),
+    const style = TextStyle(
+      color: Color(0xFFFFD7D9),
+      fontSize: 12,
+      fontWeight: FontWeight.w400,
+      decoration: TextDecoration.none,
+    );
+    return MediaQuery(
+      data: const MediaQueryData(),
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: DefaultSelectionStyle(
+          child: DefaultTextStyle(
+            style: style,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: const Color(0xFF2A1215),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0x66FF6B6B)),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('⚠', style: TextStyle(color: Color(0xFFFF6B6B), fontSize: 16, decoration: TextDecoration.none)),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'This section could not be drawn. $message',
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: style,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -96,7 +131,14 @@ class HomeGate extends StatelessWidget {
     switch (c.phase) {
       case ConnectionPhase.booting:
       case ConnectionPhase.connecting:
-        return SplashScreen(message: c.phase == ConnectionPhase.connecting ? (c.phaseMessage ?? 'Connecting to desktop…') : null);
+        return SplashScreen(
+          message: c.phaseMessage ?? c.bootStep,
+          progress: c.bootProgress,
+          targetUrl: c.bootTarget,
+          hasOfflineCache: c.hasOfflineCache,
+          onUseOfflineCache: c.hasOfflineCache ? c.useOfflineCache : null,
+          onSwitchDesktop: c.signOutToPairing,
+        );
       case ConnectionPhase.unpaired:
         return const PairingScreen();
       case ConnectionPhase.ready:

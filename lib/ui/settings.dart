@@ -70,7 +70,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final colors = context.colors;
     final p = c.profile;
     final stats = c.stats;
-    final wide = MediaQuery.of(context).size.width >= 760;
+    final wide = MediaQuery.sizeOf(context).width >= 760;
     final sections = <Widget>[
       const SectionTitle('Appearance'),
       Panel(
@@ -141,6 +141,48 @@ class _SettingsPageState extends State<SettingsPage> {
                 onSelectionChanged: (v) => s.setDelivery(v.first),
               ),
             ),
+            const Divider(height: 8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text('Keyboard input', style: TextStyle(fontSize: 13.5)),
+              subtitle: Text(
+                s.useBuiltinKeyboard
+                    ? 'Built-in HARVIS keyboard (instant, zero IME resize lag)'
+                    : 'System Android keyboard',
+                style: TextStyle(fontSize: 12, color: colors.textMuted, height: 1.3),
+              ),
+              trailing: SegmentedButton<bool>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Android', style: TextStyle(fontSize: 11.5))),
+                  ButtonSegment(value: true, label: Text('Built-in', style: TextStyle(fontSize: 11.5))),
+                ],
+                selected: {s.useBuiltinKeyboard},
+                onSelectionChanged: (v) => s.setUseBuiltinKeyboard(v.first),
+              ),
+            ),
+            const Divider(height: 8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text('Default terminal shell', style: TextStyle(fontSize: 13.5)),
+              subtitle: Text('Shell started for new tabs in Terminal', style: TextStyle(fontSize: 12, color: colors.textMuted)),
+              trailing: DropdownButton<String>(
+                value: const ['fish', 'bash', 'zsh', 'default'].contains(s.preferredShell) ? s.preferredShell : 'fish',
+                underline: const SizedBox.shrink(),
+                items: const [
+                  DropdownMenuItem(value: 'fish', child: Text('fish')),
+                  DropdownMenuItem(value: 'bash', child: Text('bash')),
+                  DropdownMenuItem(value: 'zsh', child: Text('zsh')),
+                  DropdownMenuItem(value: 'default', child: Text('default')),
+                ],
+                onChanged: (v) {
+                  if (v != null) s.setPreferredShell(v);
+                },
+              ),
+            ),
           ],
         ),
       ),
@@ -198,6 +240,17 @@ class _SettingsPageState extends State<SettingsPage> {
                 Expanded(child: TextButton.icon(onPressed: () => c.services.stopSpeaking(), icon: const Icon(Icons.stop_rounded, size: 16), label: const Text('Stop speaking'))),
               ],
             ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () async {
+                  await c.services.requestNotifications();
+                  c.notifyUser('HARVIS notification test', 'Android notifications are enabled and active.');
+                },
+                icon: const Icon(Icons.notifications_active_outlined, size: 16),
+                label: const Text('Send test notification'),
+              ),
+            ),
           ],
         ),
       ),
@@ -235,17 +288,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       tooltip: 'Desktop actions',
                       onSelected: (v) async {
                         if (v == 'rename') {
-                          final ctrl = TextEditingController(text: prof.name);
-                          final name = await showDialog<String>(
-                            context: context,
-                            builder: (d) => AlertDialog(
-                              backgroundColor: colors.surface,
-                              title: const Text('Rename desktop'),
-                              content: TextField(controller: ctrl, autofocus: true),
-                              actions: [TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(d, ctrl.text), child: const Text('Save'))],
-                            ),
-                          );
-                          ctrl.dispose();
+                          final name = await promptTextDialog(context, title: 'Rename desktop', initialValue: prof.name);
                           if (name != null && name.trim().isNotEmpty) await c.renameProfile(prof.id, name.trim());
                         } else if (v == 'remove') {
                           final ok = await confirmDialog(context, title: 'Remove ${prof.name}?', message: 'Removes this desktop and its stored token from the phone. The desktop itself is not changed.', confirm: 'Remove', destructive: true);
