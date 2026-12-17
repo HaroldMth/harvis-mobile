@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harvis_mobile/app.dart';
+import 'package:harvis_mobile/protocol/models.dart';
 import 'package:harvis_mobile/protocol/simulator_transport.dart';
+import 'package:harvis_mobile/protocol/transport.dart';
 import 'package:harvis_mobile/services/platform_services.dart';
 import 'package:harvis_mobile/state/controller.dart';
 import 'package:harvis_mobile/state/profiles.dart';
@@ -17,6 +19,8 @@ Future<HarvController> testController(SimulatorTransport sim) async {
 }
 
 void main() {
+  regressionTests();
+
   testWidgets('pairing screen shows hero, fields and sandbox option', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final settings = await AppSettings.load();
@@ -107,6 +111,83 @@ void main() {
     await tester.tap(find.text('Allow once'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(c.permissions, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+    await sim.dispose();
+  });
+}
+
+
+class _Boom extends StatelessWidget {
+  final bool throwError;
+  const _Boom({required this.throwError});
+  @override
+  Widget build(BuildContext context) {
+    if (throwError) throw StateError('boom');
+    return const Text('recovered');
+  }
+}
+
+class FlakyFilesSimulator extends SimulatorTransport {
+  int calls = 0;
+  @override
+  Future<List<FsEntry>> listFs(String path, {String? directory}) async {
+    calls++;
+    if (calls == 1) throw TransportException.network('temporary failure');
+    return super.listFs(path, directory: directory);
+  }
+}
+
+void regressionTests() {
+  testWidgets('recoverable build error renders without inherited deps and unmounts cleanly', (tester) async {
+    final prev = ErrorWidget.builder;
+    ErrorWidget.builder = (details) => RecoverableBuildError(details: details);
+    await tester.pumpWidget(const MaterialApp(home: _Boom(throwError: true)));
+    await tester.pump();
+    expect(find.textContaining('This section could not be drawn'), findsOneWidget);
+    expect(tester.takeException(), isNotNull);
+    await tester.pumpWidget(const MaterialApp(home: _Boom(throwError: false)));
+    await tester.pump();
+    expect(find.text('recovered'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    ErrorWidget.builder = prev;
+  });
+
+  testWidgets('new terminal sheet fits while the keyboard is open', (tester) async {
+    tester.view.physicalSize = const Size(720, 1640);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.viewInsets = const FakeViewPadding(bottom: 650);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetViewInsets);
+    final sim = SimulatorTransport();
+    final c = await testController(sim);
+    await tester.pumpWidget(HarvisApp(controller: c));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Terminal'));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.tap(find.byTooltip('New terminal'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Start terminal'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+    await sim.dispose();
+  });
+
+  testWidgets('files tab retries a failed listing once', (tester) async {
+    final sim = FlakyFilesSimulator();
+    final c = await testController(sim);
+    await tester.pumpWidget(HarvisApp(controller: c));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Files'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(sim.calls, 1);
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(sim.calls, greaterThanOrEqualTo(2));
+    expect(find.text('README.md'), findsWidgets);
+    expect(find.text('Cannot list files'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     c.dispose();
     await sim.dispose();

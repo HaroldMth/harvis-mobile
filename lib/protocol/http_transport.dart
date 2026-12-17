@@ -87,10 +87,36 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
     return base.replace(path: '$basePath$path', queryParameters: q.isEmpty ? null : q);
   }
 
-  Map<String, String?> _loc(String? directory, [Map<String, String?>? extra]) => {
-        if (directory != null && directory.isNotEmpty) 'location[directory]': directory,
-        ...?extra,
-      };
+  Map<String, String?> _loc(String? directory, [Map<String, String?>? extra]) {
+    var dir = directory?.trim() ?? '';
+    while (dir.length > 1 && dir.endsWith('/')) {
+      dir = dir.substring(0, dir.length - 1);
+    }
+    return {
+      if (dir.isNotEmpty) 'location[directory]': dir,
+      ...?extra,
+    };
+  }
+
+  /// Requests with a location, retrying once against the server's default
+  /// location when the given workspace directory is not known to the desktop.
+  Future<_Resp> _requestLoc(
+    String method,
+    String path, {
+    String? directory,
+    Map<String, String?>? extra,
+    Object? body,
+    Map<String, String>? headers,
+    bool raw = false,
+  }) async {
+    try {
+      return await _request(method, path, query: _loc(directory, extra), body: body, headers: headers, raw: raw);
+    } on TransportException catch (e) {
+      final dir = directory?.trim() ?? '';
+      if (dir.isEmpty || e.isNetwork || e.isUnauthorized) rethrow;
+      return _request(method, path, query: extra, body: body, headers: headers, raw: raw);
+    }
+  }
 
   String _encPath(String path) => path.split('/').where((s) => s.isNotEmpty).map(Uri.encodeComponent).join('/');
 
@@ -579,31 +605,31 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
   // ── Files, VCS, worktrees ───────────────────────────────────────────────
   @override
   Future<List<FsEntry>> listFs(String path, {String? directory}) async {
-    final r = await _request('GET', '/api/fs/list', query: _loc(directory, {'path': path}));
+    final r = await _requestLoc('GET', '/api/fs/list', directory: directory, extra: {'path': path});
     return asList(asMap(r.json)['data']).map((e) => FsEntry.fromJson(asMap(e))).toList();
   }
 
   @override
   Future<String> readFs(String path, {String? directory}) async {
-    final r = await _request('GET', '/api/fs/read/${_encPath(path)}', query: _loc(directory), raw: true);
+    final r = await _requestLoc('GET', '/api/fs/read/${_encPath(path)}', directory: directory, raw: true);
     return r.text ?? '';
   }
 
   @override
   Future<List<FsEntry>> findFs(String query, {String? directory, int limit = 30}) async {
-    final r = await _request('GET', '/api/fs/find', query: _loc(directory, {'query': query, 'limit': '$limit'}));
+    final r = await _requestLoc('GET', '/api/fs/find', directory: directory, extra: {'query': query, 'limit': '$limit'});
     return asList(asMap(r.json)['data']).map((e) => FsEntry.fromJson(asMap(e))).toList();
   }
 
   @override
   Future<VcsInfo> vcs({String? directory}) async {
-    final r = await _request('GET', '/api/vcs', query: _loc(directory));
+    final r = await _requestLoc('GET', '/api/vcs', directory: directory);
     return VcsInfo.fromJson(_data(r));
   }
 
   @override
   Future<List<VcsFileStatus>> vcsStatus({String? directory}) async {
-    final r = await _request('GET', '/api/vcs/status', query: _loc(directory));
+    final r = await _requestLoc('GET', '/api/vcs/status', directory: directory);
     return asList(asMap(r.json)['data']).map((e) => VcsFileStatus.fromJson(asMap(e))).toList();
   }
 
@@ -615,7 +641,7 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
 
   @override
   Future<List<FileDiffInfo>> vcsDiff({String mode = 'working', String? directory, String? base}) async {
-    final r = await _request('GET', '/api/vcs/diff', query: _loc(directory, {'mode': mode, if (base != null) 'base': base}));
+    final r = await _requestLoc('GET', '/api/vcs/diff', directory: directory, extra: {'mode': mode, if (base != null) 'base': base});
     return asList(asMap(r.json)['data']).map((e) => FileDiffInfo.fromJson(asMap(e))).toList();
   }
 
@@ -645,13 +671,13 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
   // ── PTY ─────────────────────────────────────────────────────────────────
   @override
   Future<List<PtyInfo>> listPty({String? directory}) async {
-    final r = await _request('GET', '/api/pty', query: _loc(directory));
+    final r = await _requestLoc('GET', '/api/pty', directory: directory);
     return asList(asMap(r.json)['data']).map((e) => PtyInfo.fromJson(asMap(e))).toList();
   }
 
   @override
   Future<PtyInfo> createPty({String? command, List<String> args = const [], String? cwd, String? title, String? directory}) async {
-    final r = await _request('POST', '/api/pty', query: _loc(directory), body: {
+    final r = await _requestLoc('POST', '/api/pty', directory: directory, body: {
       if (command != null) 'command': command,
       if (args.isNotEmpty) 'args': args,
       if (cwd != null) 'cwd': cwd,
@@ -661,8 +687,8 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
   }
 
   @override
-  Future<PtyInfo> updatePty(String id, {int? rows, int? cols, String? title}) async {
-    final r = await _request('PUT', '/api/pty/${Uri.encodeComponent(id)}', body: {
+  Future<PtyInfo> updatePty(String id, {int? rows, int? cols, String? title, String? directory}) async {
+    final r = await _requestLoc('PUT', '/api/pty/${Uri.encodeComponent(id)}', directory: directory, body: {
       if (title != null) 'title': title,
       if (rows != null && cols != null && rows > 0 && cols > 0) 'size': {'rows': rows, 'cols': cols},
     });
@@ -670,15 +696,15 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
   }
 
   @override
-  Future<void> deletePty(String id) async {
-    await _request('DELETE', '/api/pty/${Uri.encodeComponent(id)}');
+  Future<void> deletePty(String id, {String? directory}) async {
+    await _requestLoc('DELETE', '/api/pty/${Uri.encodeComponent(id)}', directory: directory);
   }
 
   @override
   Future<TerminalSocket> connectPty(String id, {int? rows, int? cols, String? directory}) async {
     if (rows != null && cols != null) {
       try {
-        await updatePty(id, rows: rows, cols: cols);
+        await updatePty(id, rows: rows, cols: cols, directory: directory);
       } catch (_) {
         // Resize is best-effort before the socket opens.
       }
@@ -688,7 +714,7 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
     } on TransportException catch (e) {
       if (e.kind != TransportErrorKind.unauthorized && e.kind != TransportErrorKind.notFound) rethrow;
       // Fall back to a single-use ticket.
-      final r = await _request('POST', '/api/pty/${Uri.encodeComponent(id)}/connect-token', query: _loc(directory), headers: {'x-opencode-ticket': '1'});
+      final r = await _requestLoc('POST', '/api/pty/${Uri.encodeComponent(id)}/connect-token', directory: directory, headers: {'x-opencode-ticket': '1'});
       final d = asMap(_data(r));
       final ticket = '${d['ticket'] ?? d['token'] ?? d['connectToken'] ?? ''}';
       if (ticket.isEmpty) rethrow;
@@ -704,15 +730,18 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
     final headers = <String, dynamic>{};
     if (ticket == null) {
       headers[HttpHeaders.authorizationHeader] = _basic;
-      headers['origin'] = 'http://${base.host}';
+      // The desktop checks that Origin matches the Host header (including the
+      // port). Using only the host name gets the upgrade refused with 403.
+      headers['origin'] = base.origin;
     }
     try {
       final ws = await WebSocket.connect(wsUri.toString(), headers: headers);
-      return _WebSocketTerminalSocket(this, id, ws);
+      return _WebSocketTerminalSocket(this, id, ws, directory: directory);
     } on WebSocketException catch (e) {
-      if (e.message.contains('401') || e.message.contains('403')) throw TransportException.unauthorized();
       if (e.message.contains('404')) throw const TransportException('PTY not found', TransportErrorKind.notFound, status: 404);
-      throw TransportException.network('PTY socket failed: ${e.message}');
+      // A refused upgrade (403/401) surfaces without a status code. Treat it
+      // as unauthorized so connectPty retries with a single-use ticket.
+      throw TransportException.unauthorized();
     } on SocketException catch (e) {
       throw TransportException.network(e.message);
     }
@@ -730,10 +759,11 @@ class _WebSocketTerminalSocket implements TerminalSocket {
   final HttpOpenCodeTransport transport;
   final String id;
   final WebSocket ws;
+  final String? directory;
   final StreamController<String> _out = StreamController<String>.broadcast();
   late final StreamSubscription<dynamic> _sub;
 
-  _WebSocketTerminalSocket(this.transport, this.id, this.ws) {
+  _WebSocketTerminalSocket(this.transport, this.id, this.ws, {this.directory}) {
     _sub = ws.listen(
       (data) {
         if (data is String) {
@@ -767,7 +797,7 @@ class _WebSocketTerminalSocket implements TerminalSocket {
   @override
   Future<void> resize(int rows, int cols) async {
     try {
-      await transport.updatePty(id, rows: rows, cols: cols);
+      await transport.updatePty(id, rows: rows, cols: cols, directory: directory);
     } catch (_) {
       // Resize failure does not close the terminal.
     }

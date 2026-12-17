@@ -145,8 +145,8 @@ abstract class OpenCodeTransport {
   // PTY & voice
   Future<List<PtyInfo>> listPty({String? directory});
   Future<PtyInfo> createPty({String? command, List<String> args = const [], String? cwd, String? title, String? directory});
-  Future<PtyInfo> updatePty(String id, {int? rows, int? cols, String? title});
-  Future<void> deletePty(String id);
+  Future<PtyInfo> updatePty(String id, {int? rows, int? cols, String? title, String? directory});
+  Future<void> deletePty(String id, {String? directory});
   Future<TerminalSocket> connectPty(String id, {int? rows, int? cols, String? directory});
   Future<List<VoiceModelInfo>> listVoiceModels();
 }

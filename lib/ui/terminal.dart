@@ -142,13 +142,14 @@ class _TerminalPageState extends State<TerminalPage> {
     final tab = _tabs[index];
     final c = AppScope.read(context);
     final t = c.transport;
+    final dir = c.workspace;
     setState(() {
       _tabs.removeAt(index);
       if (_active >= _tabs.length) _active = _tabs.isEmpty ? 0 : _tabs.length - 1;
     });
     tab.dispose();
     try {
-      if (t != null) await t.deletePty(tab.id);
+      if (t != null) await t.deletePty(tab.id, directory: dir);
     } catch (_) {}
   }
 
@@ -157,34 +158,43 @@ class _TerminalPageState extends State<TerminalPage> {
     final cmd = TextEditingController();
     await showAppSheet<void>(
       context,
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + MediaQuery.of(ctx).viewInsets.bottom),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const SheetHeader('New terminal', subtitle: 'Runs a PTY on the desktop in the current workspace'),
-            TextField(controller: cmd, autofocus: true, decoration: const InputDecoration(labelText: 'Command (optional)', hintText: 'bash', prefixIcon: Icon(Icons.terminal_rounded))),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              children: [
-                for (final preset in const ['bash', 'zsh', 'htop', 'python3'])
-                  ActionChip(label: Text(preset), onPressed: () => cmd.text = preset),
-              ],
-            ),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(44)),
-              onPressed: () {
-                final c = cmd.text.trim();
-                Navigator.pop(ctx);
-                _createTab(command: c.isEmpty ? null : c);
-              },
-              icon: const Icon(Icons.add_rounded, size: 18),
-              label: Text('Start terminal', style: TextStyle(color: colors.onPrimary)),
-            ),
-          ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SheetHeader('New terminal', subtitle: 'Runs a PTY on the desktop in the current workspace'),
+              TextField(controller: cmd, autofocus: false, decoration: const InputDecoration(labelText: 'Command (optional)', hintText: 'bash', prefixIcon: Icon(Icons.terminal_rounded))),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final preset in const ['bash', 'zsh', 'fish', 'htop', 'python3'])
+                    ChoiceChip(
+                      label: Text(preset),
+                      selected: cmd.text.trim() == preset,
+                      onSelected: (_) {
+                        setS(() => cmd.text = preset);
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(44)),
+                onPressed: () {
+                  final c = cmd.text.trim();
+                  Navigator.pop(ctx);
+                  _createTab(command: c.isEmpty ? null : c);
+                },
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: Text('Start terminal', style: TextStyle(color: colors.onPrimary)),
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -59,25 +59,40 @@ class _FilesPageState extends State<FilesPage> {
     final c = AppScope.read(context);
     final t = c.transport;
     if (t == null) return;
+    var clean = path.trim();
+    while (clean.length > 1 && clean.endsWith('/')) {
+      clean = clean.substring(0, clean.length - 1);
+    }
     setState(() {
       _loading = true;
       _error = null;
     });
-    try {
-      final entries = await t.listFs(path, directory: c.workspace);
-      if (!mounted) return;
-      setState(() {
-        _path = path;
-        _entries = entries;
-        _loading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = '$e';
-      });
+    Object? lastError;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final entries = await t.listFs(clean, directory: c.workspace);
+        if (!mounted) return;
+        setState(() {
+          _path = clean;
+          _entries = entries;
+          _loading = false;
+          _error = null;
+        });
+        return;
+      } catch (e) {
+        lastError = e;
+        if (attempt == 0) {
+          // The desktop can be busy for a moment while it boots the location.
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          if (!mounted) return;
+        }
+      }
     }
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _error = '$lastError';
+    });
   }
 
   Future<void> _find(String q) async {
@@ -264,7 +279,11 @@ class _FilesPageState extends State<FilesPage> {
       onTap: () {
         if (e.isDir) {
           _search.clear();
-          _list(e.path);
+          var dirPath = e.path;
+          while (dirPath.length > 1 && dirPath.endsWith('/')) {
+            dirPath = dirPath.substring(0, dirPath.length - 1);
+          }
+          _list(dirPath);
         } else {
           Navigator.of(context).push(MaterialPageRoute(builder: (_) => FileViewerPage(path: e.path)));
         }

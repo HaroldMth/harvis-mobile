@@ -37,3 +37,11 @@
 
 ## Next
 - Connect the phone (`adb devices`) and install `dist/harvis-mobile-debug.apk`.
+
+## Slice 6 — Real-device bug fixes (done)
+- `lib/ui/widgets.dart`: `Panel` paints its background through `Material` instead of a coloured `DecoratedBox`. Fixes the debug assertion "ListTile background color or ink splashes may be invisible" that fired when the tab `IndexedStack` built Settings.
+- `lib/app.dart`: `RecoverableBuildError` no longer reads `Theme`/`MediaQuery`/`AppScope`. Fixes the framework assertion `_dependents.isEmpty` and the crash when the error widget was replaced.
+- `lib/ui/widgets.dart` + sheets: `showAppSheet` reserves the keyboard inset once and caps height to the space left; removed duplicate `viewInsets` padding in terminal, chat and desktop sheets; new terminal, quick prompt and workspace sheets are scrollable. Fixes "BOTTOM OVERFLOWED BY 130 PIXELS" on the new terminal sheet.
+- `lib/protocol/http_transport.dart`: PTY WebSocket sends `Origin` with scheme, host and port; refused upgrades fall back to a single-use ticket; PTY resize/delete carry the location directory; files, VCS and PTY requests retry against the desktop default location and strip trailing slashes. Fixes starting a terminal and listing files when a location or path is unusual.
+- `lib/ui/files.dart`: lists retry once after 600 ms (desktop booting the location).
+- 3 new widget tests (37 tests total), `flutter analyze` clean; live PTY WebSocket verified against the desktop server.

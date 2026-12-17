@@ -774,7 +774,7 @@ class SimulatorTransport implements OpenCodeTransport {
   }
 
   @override
-  Future<PtyInfo> updatePty(String id, {int? rows, int? cols, String? title}) async {
+  Future<PtyInfo> updatePty(String id, {int? rows, int? cols, String? title, String? directory}) async {
     final info = _ptys[id];
     if (info == null) throw const TransportException('PTY not found', TransportErrorKind.notFound, status: 404);
     final next = PtyInfo(id: info.id, title: title ?? info.title, command: info.command, args: info.args, cwd: info.cwd, status: info.status, pid: info.pid, exitCode: info.exitCode);
@@ -783,7 +783,7 @@ class SimulatorTransport implements OpenCodeTransport {
   }
 
   @override
-  Future<void> deletePty(String id) async {
+  Future<void> deletePty(String id, {String? directory}) async {
     _ptys.remove(id);
   }
 

@@ -50,25 +50,37 @@ class RecoverableBuildError extends StatelessWidget {
   const RecoverableBuildError({super.key, required this.details});
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Material(
-      color: Colors.transparent,
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(color: colors.dangerSoft, borderRadius: BorderRadius.circular(10), border: Border.all(color: colors.danger.withValues(alpha: 0.4))),
-        child: Row(
-          children: [
-            Icon(Icons.warning_amber_rounded, color: colors.danger, size: 18),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'This section could not be drawn. ${details.exceptionAsString().split('\n').first}',
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: colors.text, fontSize: 12),
+    // Never look up Theme, MediaQuery, AppScope or any other inherited widget
+    // here. ErrorWidget.builder runs while the tree is already broken, and an
+    // inherited dependency registered from this widget trips the framework
+    // assertion "_dependents.isEmpty" when the failed subtree is replaced.
+    String message;
+    try {
+      message = details.exceptionAsString().split('\n').first;
+    } catch (_) {
+      message = 'Unknown error';
+    }
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Material(
+        color: const Color(0xFF1A0D0F),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color: const Color(0xFF2A1215), borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0x66FF6B6B))),
+          child: Row(
+            children: [
+              const Icon(Icons.warning_amber_rounded, color: Color(0xFFFF6B6B), size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'This section could not be drawn. $message',
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Color(0xFFFFD7D9), fontSize: 12),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
