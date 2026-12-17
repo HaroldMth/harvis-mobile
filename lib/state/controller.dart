@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xterm/xterm.dart' as xterm;
 
 import '../protocol/companion.dart';
 import '../protocol/http_transport.dart';
@@ -15,6 +16,21 @@ import 'profiles.dart';
 import 'settings.dart';
 
 enum ConnectionPhase { booting, unpaired, connecting, ready, offline, protocolMismatch, revoked, tlsMismatch, failure }
+
+class AgentTerminalEntry {
+  final String sessionId;
+  String title;
+  final xterm.Terminal terminal;
+  bool active;
+  int updatedAt;
+  AgentTerminalEntry({
+    required this.sessionId,
+    required this.title,
+    required this.terminal,
+    this.active = true,
+    required this.updatedAt,
+  });
+}
 
 class AppNotification {
   final int id;
@@ -78,6 +94,10 @@ class HarvController extends ChangeNotifier {
 
   ConnectionPhase phase = ConnectionPhase.booting;
   String? phaseMessage;
+  double bootProgress = 0.06;
+  String bootStep = 'Starting HARVIS…';
+  String? bootTarget;
+  bool appInForeground = true;
   ServerInfo? serverInfo;
   String workspace = '/home/harold/HARVIS';
   List<ConnectionProfile> profiles = [];
@@ -148,7 +168,47 @@ class HarvController extends ChangeNotifier {
   int _notifSeq = 0;
   int get unreadNotifications => notifications.where((n) => !n.read).length;
 
+  // Read-only agent terminals (per session) & cross-tab navigation state
+  final Map<String, AgentTerminalEntry> _agentTerminals = {};
+  List<AgentTerminalEntry> get agentTerminals {
+    final list = _agentTerminals.values.toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return list;
+  }
+
+  AgentTerminalEntry? agentTerminalFor(String sessionId) => _agentTerminals[sessionId];
+  int? requestedTab;
+  String? pendingPtyCwd;
+  String? pendingPtyCommand;
+  String? focusAgentTerminalSessionId;
+
+  bool get hasOfflineCache => sessions.isNotEmpty;
+  String get currentAgent => activeSession?.agent ?? settings.defaultAgent;
+  ModelRef? get currentModel =>
+      activeSession?.model ??
+      ModelRef.tryParse(settings.defaultModelRef ?? '') ??
+      (models.isNotEmpty ? models.first.ref() : null);
+
+  String get suggestedCompanionUrl {
+    final existing = profile?.companionUrl;
+    if (existing != null && existing.trim().isNotEmpty) return existing;
+    final base = profile?.baseUrl ?? '';
+    if (base.isEmpty || base.startsWith('sandbox://')) return 'http://127.0.0.1:18792';
+    final uri = Uri.tryParse(base);
+    if (uri == null || uri.host.isEmpty) return 'http://127.0.0.1:18792';
+    return uri.replace(port: 18792, path: '').toString();
+  }
+
   Timer? _refetchTimer;
+  Timer? _streamTimer;
+  // Attachments of prompts queued offline (kept in memory only).
+  final Map<String, List<PromptFile>> _offlineFiles = {};
+
+  /// Coalesces token deltas into at most one rebuild per 60 ms.
+  void _notifySoon() {
+    if (_streamTimer?.isActive ?? false) return;
+    _streamTimer = Timer(const Duration(milliseconds: 60), _notify);
+  }
   final Set<String> _dirtySessions = {};
   bool _disposed = false;
   _PendingPair? _pendingPair;
@@ -192,6 +252,24 @@ class HarvController extends ChangeNotifier {
   int pendingFormCountFor(String sessionId) => forms.where((f) => f.sessionID == sessionId).length;
   int get mcpConnectedCount => mcpServers.where((m) => m.isConnected).length;
 
+  void _setBoot(double progress, String step, {String? target}) {
+    bootProgress = progress.clamp(0.0, 1.0);
+    bootStep = step;
+    if (target != null) bootTarget = target;
+    _notify();
+  }
+
+  void setAppForeground(bool fg) {
+    appInForeground = fg;
+  }
+
+  void useOfflineCache() {
+    _loadCachedSessions();
+    phase = ConnectionPhase.offline;
+    phaseMessage = 'Offline cache (read-only). Pull to reconnect when desktop is reachable.';
+    _notify();
+  }
+
   Future<void> init() async {
     if (_injectedTransport != null) {
       final p = _injectedProfile ??
@@ -201,7 +279,10 @@ class HarvController extends ChangeNotifier {
       _injectedTransport = null;
       return;
     }
-    await services.init();
+    _setBoot(0.14, 'Loading saved desktop profiles…');
+    // Device services (TTS, notifications) can take seconds to bind on Android;
+    // never hold the boot splash on them.
+    unawaited(services.init().catchError((_) {}));
     profiles = await profileStore.load();
     if (profiles.isEmpty) {
       phase = ConnectionPhase.unpaired;
@@ -216,7 +297,9 @@ class HarvController extends ChangeNotifier {
   Future<void> connectProfile(ConnectionProfile p) async {
     phase = ConnectionPhase.connecting;
     phaseMessage = null;
-    notifyListeners();
+    profile = p;
+    _setBoot(0.38, 'Connecting to ${p.name}…', target: p.baseUrl);
+    _loadCachedSessions();
     final OpenCodeTransport t = p.isSandbox
         ? SimulatorTransport(workspace: p.workspace)
         : HttpOpenCodeTransport(baseUrl: p.baseUrl, token: p.token, pinnedFingerprint: p.fingerprint);
@@ -255,11 +338,18 @@ class HarvController extends ChangeNotifier {
       companion = HarvCompanionClient(baseUrl: p.companionUrl!, token: p.companionToken!);
     }
     try {
+      _setBoot(0.55, 'Verifying OpenCode server…', target: p.baseUrl);
       serverInfo = await t.info();
+      if (phase == ConnectionPhase.offline) {
+        // User chose offline cache while booting; don't overwrite offline view unless reconnecting.
+      }
       phase = ConnectionPhase.ready;
       settings.setLastProfile(p.id);
+      _setBoot(0.72, 'Connecting live event stream…', target: p.baseUrl);
       await _startEvents();
+      _setBoot(0.86, 'Loading sessions & workspace…', target: p.baseUrl);
       await refreshAll();
+      _setBoot(1.0, 'Connected', target: p.baseUrl);
     } on TransportException catch (e) {
       _applyTransportError(e, initial: true);
     } catch (e) {
@@ -352,6 +442,7 @@ class HarvController extends ChangeNotifier {
     _disposed = true;
     _reconnector?.stop();
     _refetchTimer?.cancel();
+    _streamTimer?.cancel();
     _transport?.dispose();
     companion?.dispose();
     super.dispose();
@@ -558,6 +649,107 @@ class HarvController extends ChangeNotifier {
     _notify();
   }
 
+  Future<String?> pairCompanion(String rawUrl, String code) async {
+    final p = profile;
+    if (p == null) return 'No active desktop profile';
+    final url = normalizeBaseUrl(rawUrl);
+    if (url.isEmpty || code.trim().isEmpty) return 'Enter the companion URL and 6-digit code';
+    try {
+      final client = HarvCompanionClient(baseUrl: url, token: '');
+      final token = await client.pair(code.trim(), p.name);
+      await client.dispose();
+      if (token.isEmpty) return 'Companion returned an empty token';
+      final updated = p.copyWith(companionUrl: url, companionToken: token);
+      profile = updated;
+      profiles = profiles.map((x) => x.id == p.id ? updated : x).toList();
+      await profileStore.save(profiles);
+      await companion?.dispose();
+      companion = HarvCompanionClient(baseUrl: url, token: token);
+      _notify();
+      return null;
+    } catch (e) {
+      return '$e';
+    }
+  }
+
+  void openTerminalInDirectory(String dir, {String? command}) {
+    pendingPtyCwd = dir;
+    pendingPtyCommand = command ?? settings.preferredShell;
+    focusAgentTerminalSessionId = null;
+    requestedTab = 2;
+    _notify();
+  }
+
+  void openAgentTerminal(String sessionId) {
+    _ensureAgentTerminal(sessionId, backfill: true);
+    focusAgentTerminalSessionId = sessionId;
+    requestedTab = 2;
+    _notify();
+  }
+
+  void consumeTabRequest() {
+    requestedTab = null;
+  }
+
+  void consumePtyRequest() {
+    pendingPtyCwd = null;
+    pendingPtyCommand = null;
+    focusAgentTerminalSessionId = null;
+  }
+
+  AgentTerminalEntry _ensureAgentTerminal(String sid, {bool backfill = false}) {
+    final existing = _agentTerminals[sid];
+    final match = sessions.where((s) => s.id == sid);
+    final title = match.isEmpty ? 'Agent' : match.first.displayTitle;
+    if (existing != null) {
+      existing.title = title;
+      existing.updatedAt = DateTime.now().millisecondsSinceEpoch;
+      return existing;
+    }
+    final term = xterm.Terminal(maxLines: 2500);
+    term.write('\x1b[1;33m● HARVIS Agent Output (Read-Only): $title\x1b[0m\r\n');
+    final entry = AgentTerminalEntry(
+      sessionId: sid,
+      title: title,
+      terminal: term,
+      active: runningSessions.contains(sid),
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    _agentTerminals[sid] = entry;
+    if (backfill) {
+      final msgs = _messages[sid] ?? const <SessionMessage>[];
+      for (final m in msgs) {
+        if (m.type == 'shell') {
+          if ((m.shellCommand ?? '').isNotEmpty) {
+            term.write('\x1b[1;32m\$ ${m.shellCommand}\x1b[0m\r\n');
+          }
+          if ((m.shellOutput ?? '').isNotEmpty) {
+            term.write('${m.shellOutput!.replaceAll('\n', '\r\n')}\r\n');
+          }
+        } else if (m.type == 'assistant') {
+          for (final part in m.content.where((p) => p.type == 'tool')) {
+            final name = part.name ?? 'tool';
+            final cmd = part.toolState?.input['command'];
+            term.write('\x1b[36m⚙ $name\x1b[0m${cmd != null ? ' \$ $cmd' : ''}\r\n');
+            final out = part.toolState?.outputText ?? '';
+            if (out.trim().isNotEmpty) {
+              final lines = out.trim().split('\n').take(40).join('\r\n');
+              term.write('$lines\r\n');
+            }
+          }
+        }
+      }
+    }
+    return entry;
+  }
+
+  void _writeAgentLog(String sid, String ansiText, {bool? active}) {
+    final entry = _ensureAgentTerminal(sid);
+    if (active != null) entry.active = active;
+    entry.updatedAt = DateTime.now().millisecondsSinceEpoch;
+    entry.terminal.write(ansiText.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n'));
+  }
+
   Future<void> updateProfileWorkspace(String dir) async {
     final p = profile;
     if (p == null) return;
@@ -751,21 +943,28 @@ class HarvController extends ChangeNotifier {
     _messagesLoading[id] = true;
     _notify();
     try {
-      final msgs = await t.messages(id, limit: 200, order: 'asc');
-      _messages[id] = msgs;
+      final msgs = await t.messages(id, limit: 200, order: 'desc');
+      _messages[id] = msgs.reversed.toList();
       _messagesLoading[id] = false;
       try {
+        if (activeSessionId != id) return;
         final perms = await t.listSessionPermissions(id);
         permissions = [...permissions.where((p) => p.sessionID != id), ...perms];
       } catch (_) {}
       try {
-        forms = await t.listForms(id);
+        final v = await t.listForms(id);
+        if (activeSessionId != id) return;
+        forms = v;
       } catch (_) {}
       try {
-        inbox = await t.inbox(id);
+        final v = await t.inbox(id);
+        if (activeSessionId != id) return;
+        inbox = v;
       } catch (_) {}
       try {
-        contextUsage = await t.contextUsage(id);
+        final v = await t.contextUsage(id);
+        if (activeSessionId != id) return;
+        contextUsage = v;
       } catch (_) {
         final s = activeSession;
         if (s != null) {
@@ -863,6 +1062,7 @@ class HarvController extends ChangeNotifier {
         if (sid != null) {
           runningSessions.add(sid);
           turnStartedAt[sid] = DateTime.now().millisecondsSinceEpoch;
+          _writeAgentLog(sid, '\n\x1b[1;33m▶ Turn started\x1b[0m\n', active: true);
         }
         _notify();
         break;
@@ -871,6 +1071,7 @@ class HarvController extends ChangeNotifier {
           final aid = '${e.data['assistantMessageID'] ?? ''}';
           if (aid.isNotEmpty && _liveAssistantId[sid] != aid) _liveAssistantId[sid] = aid;
           runningSessions.add(sid);
+          _ensureAgentTerminal(sid).active = true;
         }
         _notify();
         break;
@@ -883,7 +1084,7 @@ class HarvController extends ChangeNotifier {
             _liveText.remove(sid);
           }
           _liveReasoning[sid] = '${_liveReasoning[sid] ?? ''}${e.data['delta'] ?? ''}';
-          _notify();
+          _notifySoon();
         }
         break;
       case 'session.reasoning.ended':
@@ -901,7 +1102,7 @@ class HarvController extends ChangeNotifier {
             _liveText.remove(sid);
           }
           _liveText[sid] = '${_liveText[sid] ?? ''}${e.data['delta'] ?? ''}';
-          _notify();
+          _notifySoon();
         }
         break;
       case 'session.text.ended':
@@ -915,12 +1116,58 @@ class HarvController extends ChangeNotifier {
       case 'session.tool.input.started':
       case 'session.tool.input.delta':
       case 'session.tool.input.ended':
+        if (sid != null) _scheduleRefetch(sid);
+        break;
       case 'session.tool.called':
+        if (sid != null) {
+          final tool = '${e.data['tool'] ?? e.data['name'] ?? 'tool'}';
+          final input = asMap(e.data['input']);
+          final cmd = input['command'] ?? input['path'] ?? '';
+          _writeAgentLog(sid, '\x1b[36m⚙ $tool\x1b[0m${'$cmd'.isNotEmpty ? ' ($cmd)' : ''}\n', active: true);
+          _scheduleRefetch(sid);
+        }
+        break;
       case 'session.tool.progress':
+        if (sid != null) {
+          final chunk = '${e.data['output'] ?? e.data['delta'] ?? e.data['message'] ?? ''}';
+          if (chunk.isNotEmpty) _writeAgentLog(sid, chunk);
+          _scheduleRefetch(sid);
+        }
+        break;
       case 'session.tool.success':
+        if (sid != null) {
+          final tool = '${e.data['tool'] ?? e.data['name'] ?? 'tool'}';
+          final out = '${e.data['output'] ?? ''}';
+          _writeAgentLog(sid, '\x1b[32m✓ $tool\x1b[0m\n');
+          if (out.trim().isNotEmpty) {
+            final preview = out.trim().split('\n').take(25).join('\n');
+            _writeAgentLog(sid, '$preview\n');
+          }
+          _scheduleRefetch(sid);
+        }
+        break;
       case 'session.tool.failed':
+        if (sid != null) {
+          final tool = '${e.data['tool'] ?? e.data['name'] ?? 'tool'}';
+          final err = '${e.data['error'] ?? e.data['output'] ?? ''}';
+          _writeAgentLog(sid, '\x1b[31m✗ $tool failed${err.isNotEmpty ? ': $err' : ''}\x1b[0m\n');
+          _scheduleRefetch(sid);
+        }
+        break;
       case 'session.shell.started':
+        if (sid != null) {
+          _writeAgentLog(sid, '\x1b[1;32m\$ ${e.data['command'] ?? ''}\x1b[0m\n', active: true);
+          _scheduleRefetch(sid);
+        }
+        break;
       case 'session.shell.ended':
+        if (sid != null) {
+          final out = '${e.data['output'] ?? ''}';
+          if (out.trim().isNotEmpty) _writeAgentLog(sid, '${out.trim()}\n');
+          _writeAgentLog(sid, '\x1b[90m(exit ${e.data['exitCode'] ?? 0})\x1b[0m\n');
+          _scheduleRefetch(sid);
+        }
+        break;
       case 'session.compaction.ended':
       case 'session.compaction.failed':
         if (sid != null) _scheduleRefetch(sid);
@@ -976,8 +1223,8 @@ class HarvController extends ChangeNotifier {
 
   void _scheduleRefetch(String sessionId) {
     _dirtySessions.add(sessionId);
-    _refetchTimer?.cancel();
-    _refetchTimer = Timer(const Duration(milliseconds: 180), () {
+    if (_refetchTimer?.isActive ?? false) return;
+    _refetchTimer = Timer(const Duration(milliseconds: 400), () {
       final dirty = _dirtySessions.toList();
       _dirtySessions.clear();
       for (final id in dirty) {
@@ -986,24 +1233,39 @@ class HarvController extends ChangeNotifier {
     });
   }
 
-  void _finishTurn(String sid) {
-    runningSessions.remove(sid);
-    final hadLiveText = _liveText[sid];
-    _liveText.remove(sid);
-    _liveReasoning.remove(sid);
-    _liveAssistantId.remove(sid);
+  Future<void> _finishTurn(String sid) async {
+    final wasRunning = runningSessions.remove(sid);
+    final liveText = _liveText[sid];
     turnStartedAt.remove(sid);
-    if (sid == activeSessionId) {
-      refreshActiveSession();
-    } else {
-      refreshSessions();
+    if (_agentTerminals.containsKey(sid)) {
+      _writeAgentLog(sid, '\x1b[1;32m● Turn finished\x1b[0m\n', active: false);
     }
-    final title = activeSession?.displayTitle ?? 'Session';
-    _addNotification('Turn complete', '$title finished', sessionId: sid, kind: 'complete', notify: sid != activeSessionId);
-    if (settings.autoPlayTts && hadLiveText != null && hadLiveText.trim().isNotEmpty && sid == activeSessionId) {
-      services.speak(hadLiveText.trim());
+    if (wasRunning) {
+      final match = sessions.where((s) => s.id == sid);
+      final title = match.isEmpty ? 'Session' : match.first.displayTitle;
+      _addNotification(
+        'Turn complete',
+        '$title finished',
+        sessionId: sid,
+        kind: 'complete',
+        notify: !appInForeground || sid != activeSessionId,
+      );
+      if (settings.autoPlayTts && liveText != null && liveText.trim().isNotEmpty && sid == activeSessionId) {
+        services.speak(liveText.trim());
+      }
     }
     _notify();
+    if (sid == activeSessionId) {
+      await refreshActiveSession();
+    } else {
+      await refreshSessions();
+    }
+    if (!runningSessions.contains(sid)) {
+      _liveText.remove(sid);
+      _liveReasoning.remove(sid);
+      _liveAssistantId.remove(sid);
+      _notify();
+    }
   }
 
   List<SessionMessage> messagesFor(String sessionId) {
@@ -1067,8 +1329,8 @@ class HarvController extends ChangeNotifier {
       final s = await t.createSession(
         directory: workspace,
         title: title,
-        agent: agent ?? activeSession?.agent ?? 'build',
-        model: activeSession?.model ?? (models.isNotEmpty ? models.first.ref(variant: 'default') : null),
+        agent: agent ?? currentAgent,
+        model: currentModel,
       );
       sessions = [s, ...sessions.where((x) => x.id != s.id)];
       await openSession(s.id);
@@ -1085,6 +1347,7 @@ class HarvController extends ChangeNotifier {
     redoStack.clear();
     inbox = [];
     forms = [];
+    resolvedPermissions.clear();
     contextUsage = null;
     _notify();
     await refreshActiveSession();
@@ -1098,9 +1361,13 @@ class HarvController extends ChangeNotifier {
   }
 
   Future<void> setActiveAgent(String agent) async {
+    settings.setDefaultAgent(agent);
     final id = activeSessionId;
     final t = _transport;
-    if (id == null || t == null) return;
+    if (id == null || t == null) {
+      _notify();
+      return;
+    }
     try {
       await t.setAgent(id, agent);
       sessions = sessions.map((x) => x.id == id ? x.copyWith(agent: agent) : x).toList();
@@ -1111,9 +1378,13 @@ class HarvController extends ChangeNotifier {
   }
 
   Future<void> setActiveModel(ModelRef model) async {
+    settings.setDefaultModelRef(model.ref);
     final id = activeSessionId;
     final t = _transport;
-    if (id == null || t == null) return;
+    if (id == null || t == null) {
+      _notify();
+      return;
+    }
     try {
       await t.setModel(id, model);
       sessions = sessions.map((x) => x.id == id ? x.copyWith(model: model) : x).toList();
@@ -1196,6 +1467,7 @@ class HarvController extends ChangeNotifier {
     final delivery = deliveryOverride ?? settings.defaultDelivery;
 
     if (phase != ConnectionPhase.ready) {
+      if (files.isNotEmpty) _offlineFiles['$sid\n$body'] = files;
       settings.queueOffline(sid, body);
       sendStatus[sid] = 'queued';
       _notify();
@@ -1226,6 +1498,7 @@ class HarvController extends ChangeNotifier {
       _optimisticIds.remove(localId);
       sendStatus[sid] = 'failed';
       if (e.isNetwork) {
+        if (files.isNotEmpty) _offlineFiles['$sid\n$body'] = files;
         settings.queueOffline(sid, body);
         sendStatus[sid] = 'queued';
         _addNotification('Queued offline', 'Prompt saved and will send when the desktop is back', sessionId: sid, kind: 'offline');
@@ -1244,7 +1517,8 @@ class HarvController extends ChangeNotifier {
       if (items.isEmpty) continue;
       for (final text in items) {
         try {
-          await t.prompt(sid, text: text, delivery: 'steer');
+          await t.prompt(sid, text: text, files: _offlineFiles['$sid\n$text'] ?? const [], delivery: 'steer');
+          _offlineFiles.remove('$sid\n$text');
         } catch (_) {
           settings.queueOffline(sid, text);
         }
@@ -1338,6 +1612,35 @@ class HarvController extends ChangeNotifier {
     } on TransportException catch (e) {
       _reportError(e);
     }
+  }
+
+  Future<void> regenerateAssistantMessage(String sessionId, String assistantMessageId) async {
+    final msgs = messagesFor(sessionId);
+    final aIdx = msgs.indexWhere((m) => m.id == assistantMessageId);
+    if (aIdx < 0) return;
+    SessionMessage? userMsg;
+    for (var i = aIdx - 1; i >= 0; i--) {
+      if (msgs[i].type == 'user') {
+        userMsg = msgs[i];
+        break;
+      }
+    }
+    if (userMsg == null) return;
+    final t = _transport;
+    if (t != null) {
+      try {
+        await t.revertStage(sessionId, userMsg.id, files: true);
+        await t.revertCommit(sessionId);
+        await refreshActiveSession();
+      } catch (_) {}
+    }
+    await sendPrompt(
+      userMsg.text,
+      files: userMsg.files,
+      sessionId: sessionId,
+      agent: currentAgent,
+      model: currentModel,
+    );
   }
 
   Future<void> redo() async {

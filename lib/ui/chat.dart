@@ -3,14 +3,17 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../core/theme.dart';
 import '../protocol/models.dart';
 import '../services/audio.dart';
 import '../state/controller.dart';
+import 'builtin_keyboard.dart';
 import 'desktop.dart';
 import 'files.dart';
 import 'settings.dart';
@@ -21,16 +24,39 @@ import 'widgets.dart';
 class _ShellScope extends InheritedWidget {
   final VoidCallback openSessions;
   final VoidCallback openSessionOptions;
-  const _ShellScope({required this.openSessions, required this.openSessionOptions, required super.child});
-  static _ShellScope? maybeOf(BuildContext context) => context.dependOnInheritedWidgetOfExactType<_ShellScope>();
+  final VoidCallback goHome;
+  final ValueChanged<bool> setBuiltinKeyboardOpen;
+  final void Function(String? sessionId) openChat;
+  final void Function(int tab) selectTab;
+  final ValueListenable<int> keyboardDismiss;
+
+  const _ShellScope({
+    required this.openSessions,
+    required this.openSessionOptions,
+    required this.goHome,
+    required this.setBuiltinKeyboardOpen,
+    required this.openChat,
+    required this.selectTab,
+    required this.keyboardDismiss,
+    required super.child,
+  });
+
+  static _ShellScope? maybeOf(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<_ShellScope>();
+
   @override
   bool updateShouldNotify(_ShellScope oldWidget) => false;
 }
 
-/// Main shell: sessions drawer/sidebar, chat timeline, composer, and bottom
+/// Main shell: sessions drawer/sidebar, Home <-> Chat stage, and bottom
 /// navigation for Files, Terminal, Desktop and Settings.
 class ChatShell extends StatefulWidget {
   const ChatShell({super.key});
+  static void setBuiltinKeyboardOpen(BuildContext context, bool open) {
+    _ShellScope.maybeOf(context)?.setBuiltinKeyboardOpen(open);
+  }
+  static ValueListenable<int>? keyboardDismissOf(BuildContext context) =>
+      _ShellScope.maybeOf(context)?.keyboardDismiss;
   @override
   State<ChatShell> createState() => _ChatShellState();
 }
@@ -38,23 +64,158 @@ class ChatShell extends StatefulWidget {
 class _ChatShellState extends State<ChatShell> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   int _tab = 0;
+  final Set<int> _visited = {0};
+  late bool _showHome;
+  String? _lastObservedSessionId;
+  bool _builtinKeyboardOpen = false;
+  final ValueNotifier<int> _kbDismiss = ValueNotifier<int>(0);
+  HarvController? _ctrl;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final c = AppScope.read(context);
+    if (_ctrl != c) {
+      _ctrl?.removeListener(_onController);
+      _ctrl = c;
+      _ctrl!.addListener(_onController);
+      _lastObservedSessionId = c.activeSessionId;
+      _showHome = c.activeSessionId == null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl?.removeListener(_onController);
+    _kbDismiss.dispose();
+    super.dispose();
+  }
+
+  /// Android back: collapse the built-in keyboard first, then leave the
+  /// current tab for Home, and only exit the app from the Home tab.
+  void _onBack() {
+    final scaffold = _scaffoldKey.currentState;
+    if (scaffold != null && scaffold.isDrawerOpen) {
+      scaffold.closeDrawer();
+      return;
+    }
+    if (_builtinKeyboardOpen) {
+      _kbDismiss.value++;
+      setState(() => _builtinKeyboardOpen = false);
+      return;
+    }
+    if (_tab != 0) {
+      _setTab(0);
+      return;
+    }
+    if (!_showHome) {
+      setState(() => _showHome = true);
+      return;
+    }
+    SystemNavigator.pop();
+  }
+
+  void _onController() {
+    final c = _ctrl;
+    if (c == null || !mounted) return;
+    bool dirty = false;
+    if (c.requestedTab != null) {
+      final t = c.requestedTab!;
+      c.consumeTabRequest();
+      if (t != _tab) {
+        _tab = t;
+        _visited.add(t);
+        _builtinKeyboardOpen = false;
+        dirty = true;
+      }
+    }
+    if (c.activeSessionId != _lastObservedSessionId) {
+      _lastObservedSessionId = c.activeSessionId;
+      if (c.activeSessionId != null && _showHome) {
+        _showHome = false;
+        dirty = true;
+      }
+    }
+    if (dirty) setState(() {});
+  }
+
+  void _setTab(int i) {
+    HapticFeedback.selectionClick();
+    if (i == 0 && _tab == 0) {
+      setState(() {
+        _showHome = !_showHome;
+        _builtinKeyboardOpen = false;
+      });
+      return;
+    }
+    setState(() {
+      _tab = i;
+      _visited.add(i);
+      _builtinKeyboardOpen = false;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
-    final c = AppScope.of(context);
+    final c = AppScope.read(context);
     final colors = context.colors;
-    final wide = MediaQuery.of(context).size.width >= 900;
+    final wide = MediaQuery.sizeOf(context).width >= 900;
+    final sysKb = MediaQuery.viewInsetsOf(context).bottom > 80;
+    final hideNav = sysKb || _builtinKeyboardOpen;
+
     final pages = <Widget>[
-      const ChatPane(),
+      ChatPane(
+        showHome: _showHome,
+        onGoHome: () => setState(() {
+          _showHome = true;
+          _builtinKeyboardOpen = false;
+        }),
+        onEnterChat: () => setState(() => _showHome = false),
+      ),
       const FilesPage(),
       const TerminalPage(),
       const DesktopPage(),
       const SettingsPage(),
     ];
-    final body = _tab == 0 ? pages[0] : IndexedStack(index: _tab, children: pages);
-    return _ShellScope(
+
+    final body = IndexedStack(
+      index: _tab,
+      children: [
+        for (var i = 0; i < pages.length; i++)
+          TickerMode(
+            enabled: i == _tab,
+            child: _visited.contains(i) ? pages[i] : const SizedBox.shrink(),
+          ),
+      ],
+    );
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _onBack();
+      },
+      child: _ShellScope(
+      keyboardDismiss: _kbDismiss,
       openSessions: () => _scaffoldKey.currentState?.openDrawer(),
       openSessionOptions: () => showSessionOptions(context),
+      goHome: () => setState(() {
+        _tab = 0;
+        _showHome = true;
+        _builtinKeyboardOpen = false;
+      }),
+      openChat: (sid) {
+        if (sid != null) c.openSession(sid);
+        setState(() {
+          _tab = 0;
+          _showHome = false;
+        });
+      },
+      setBuiltinKeyboardOpen: (open) {
+        if (_builtinKeyboardOpen != open && mounted) {
+          setState(() => _builtinKeyboardOpen = open);
+        }
+      },
+      selectTab: _setTab,
       child: Scaffold(
         key: _scaffoldKey,
         backgroundColor: colors.background,
@@ -64,26 +225,49 @@ class _ChatShellState extends State<ChatShell> {
           child: Row(
             children: [
               if (wide && _tab == 0)
-                Container(width: 310, decoration: BoxDecoration(color: colors.surface, border: Border(right: BorderSide(color: colors.border))), child: const SessionsSidebar()),
+                Container(
+                  width: 310,
+                  decoration: BoxDecoration(
+                    color: colors.surface,
+                    border: Border(right: BorderSide(color: colors.border)),
+                  ),
+                  child: const SessionsSidebar(),
+                ),
               Expanded(child: body),
             ],
           ),
         ),
-        bottomNavigationBar: NavigationBar(
-          height: 62,
-          backgroundColor: colors.surface,
-          indicatorColor: colors.primarySoft,
-          selectedIndex: _tab,
-          labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-          onDestinationSelected: (i) => setState(() => _tab = i),
-          destinations: [
-            NavigationDestination(icon: const Icon(Icons.forum_outlined), selectedIcon: const Icon(Icons.forum_rounded), label: 'Chat'),
-            NavigationDestination(icon: _badge(c.unreadNotifications, const Icon(Icons.folder_outlined)), selectedIcon: const Icon(Icons.folder_rounded), label: 'Files'),
-            NavigationDestination(icon: const Icon(Icons.terminal_outlined), selectedIcon: const Icon(Icons.terminal_rounded), label: 'Terminal'),
-            NavigationDestination(icon: const Icon(Icons.desktop_windows_outlined), selectedIcon: const Icon(Icons.desktop_windows_rounded), label: 'Desktop'),
-            NavigationDestination(icon: _badge(c.unreadNotifications, const Icon(Icons.tune_outlined)), selectedIcon: const Icon(Icons.tune_rounded), label: 'Settings'),
-          ],
+        bottomNavigationBar: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          height: hideNav ? 0 : 62 + MediaQuery.paddingOf(context).bottom,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: colors.surface,
+            border: hideNav ? null : Border(top: BorderSide(color: colors.border, width: 0.7)),
+          ),
+          child: hideNav
+              ? const SizedBox.shrink()
+              : ListenableBuilder(
+                  listenable: c,
+                  builder: (_, __) => NavigationBar(
+                    height: 62,
+                    backgroundColor: colors.surface,
+                    indicatorColor: colors.primarySoft,
+                    selectedIndex: _tab,
+                    labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+                    onDestinationSelected: _setTab,
+                    destinations: [
+                      const NavigationDestination(icon: Icon(Icons.forum_outlined), selectedIcon: Icon(Icons.forum_rounded), label: 'Chat'),
+                      const NavigationDestination(icon: Icon(Icons.folder_outlined), selectedIcon: Icon(Icons.folder_rounded), label: 'Files'),
+                      const NavigationDestination(icon: Icon(Icons.terminal_outlined), selectedIcon: Icon(Icons.terminal_rounded), label: 'Terminal'),
+                      const NavigationDestination(icon: Icon(Icons.desktop_windows_outlined), selectedIcon: Icon(Icons.desktop_windows_rounded), label: 'Desktop'),
+                      NavigationDestination(icon: _badge(c.unreadNotifications, const Icon(Icons.tune_outlined)), selectedIcon: const Icon(Icons.tune_rounded), label: 'Settings'),
+                    ],
+                  ),
+                ),
         ),
+      ),
       ),
     );
   }
@@ -133,12 +317,23 @@ class SessionsSidebar extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
           child: Row(
             children: [
+              OutlinedButton.icon(
+                onPressed: () {
+                  final scope = _ShellScope.maybeOf(context);
+                  if (Scaffold.maybeOf(context)?.hasDrawer ?? false) Navigator.of(context).pop();
+                  scope?.goHome();
+                },
+                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 38), padding: const EdgeInsets.symmetric(horizontal: 10)),
+                icon: const Icon(Icons.home_outlined, size: 17),
+                label: const Text('Home', style: TextStyle(fontSize: 13)),
+              ),
+              const SizedBox(width: 6),
               Expanded(
                 child: FilledButton.icon(
                   onPressed: c.phase == ConnectionPhase.ready ? () => showNewSessionSheet(context) : null,
                   style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(38), padding: const EdgeInsets.symmetric(horizontal: 10)),
                   icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('New session', style: TextStyle(fontSize: 13)),
+                  label: const Text('New', style: TextStyle(fontSize: 13)),
                 ),
               ),
               IconButton(tooltip: 'Refresh', icon: Icon(Icons.refresh_rounded, size: 20, color: colors.textMuted), onPressed: c.sessionsLoading ? null : c.refreshSessions),
@@ -250,7 +445,6 @@ class _SessionRow extends StatelessWidget {
     final perms = c.pendingPermissionCountFor(session.id);
     final forms = c.pendingFormCountFor(session.id);
     final title = session.displayTitle;
-    final preview = title.length > 34 ? '${title.substring(0, 34)}…' : title;
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: Material(
@@ -261,6 +455,7 @@ class _SessionRow extends StatelessWidget {
           onTap: () {
             c.openSession(session.id);
             final scope = _ShellScope.maybeOf(context);
+            scope?.openChat(session.id);
             if (scope != null && Scaffold.of(context).hasDrawer) Navigator.of(context).pop();
           },
           onLongPress: () => showSessionActionSheet(context, session),
@@ -281,7 +476,7 @@ class _SessionRow extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(preview, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: active ? FontWeight.w700 : FontWeight.w600, color: colors.text)),
+                      Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: active ? FontWeight.w700 : FontWeight.w600, color: colors.text)),
                       const SizedBox(height: 2),
                       Row(
                         children: [
@@ -310,18 +505,24 @@ class _SessionRow extends StatelessWidget {
   }
 }
 
-/// The chat view: header, offline banner, timeline, pending cards, composer.
+/// The chat view: animated Home <-> Chat stage, compact header, timeline,
+/// pending cards, dock composer.
 class ChatPane extends StatefulWidget {
-  const ChatPane({super.key});
+  final bool showHome;
+  final VoidCallback? onGoHome;
+  final VoidCallback? onEnterChat;
+  const ChatPane({super.key, this.showHome = false, this.onGoHome, this.onEnterChat});
   @override
   State<ChatPane> createState() => _ChatPaneState();
 }
 
 class _ChatPaneState extends State<ChatPane> {
   final ScrollController _scroll = ScrollController();
+  final GlobalKey<_ComposerState> _composerKey = GlobalKey<_ComposerState>();
   String? _lastSession;
   int _lastCount = 0;
   bool _userScrolledUp = false;
+  bool _showJumpDown = false;
 
   @override
   void dispose() {
@@ -335,13 +536,67 @@ class _ChatPaneState extends State<ChatPane> {
     final nearBottom = max - _scroll.position.pixels < 140;
     if (force || nearBottom) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scroll.hasClients) _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 180), curve: Curves.easeOut);
+        if (_scroll.hasClients) {
+          _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 180), curve: Curves.easeOut);
+        }
       });
     }
   }
 
   Future<void> _jumpToDiff(String file) async {
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => FilesPage(initialFile: file, initialTab: 1)));
+  }
+
+  void _showContextSheet(BuildContext context, HarvController c, ContextUsage? usage) {
+    final colors = context.colors;
+    showAppSheet<void>(
+      context,
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SheetHeader(
+            'Context window',
+            subtitle: usage != null && usage.hasData ? '${usage.used} / ${usage.limit} tokens' : 'Session status',
+          ),
+          ListTile(
+            leading: Icon(Icons.compress_rounded, color: colors.primary),
+            title: const Text('Compact context'),
+            subtitle: const Text('Summarize conversation history'),
+            onTap: () async {
+              Navigator.pop(ctx);
+              await c.compactActive();
+            },
+          ),
+          ListTile(
+            leading: Icon(Icons.add_comment_outlined, color: colors.primary),
+            title: const Text('New session'),
+            subtitle: const Text('Start a fresh context window'),
+            onTap: () async {
+              Navigator.pop(ctx);
+              await showNewSessionSheet(context);
+            },
+          ),
+          const SizedBox(height: 8),
+        ],
+      ),
+    );
+  }
+
+  void _toggleTts(HarvController c) {
+    if (c.services.isSpeaking.value) {
+      c.services.stopSpeaking();
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Stopped speaking'), duration: Duration(milliseconds: 1100), behavior: SnackBarBehavior.floating));
+      return;
+    }
+    final next = !c.settings.autoPlayTts;
+    c.settings.setAutoPlayTts(next);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(next ? 'Spoken replies enabled' : 'Spoken replies muted'),
+        duration: const Duration(milliseconds: 1200),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   @override
@@ -351,6 +606,8 @@ class _ChatPaneState extends State<ChatPane> {
     final sid = c.activeSessionId;
     final session = c.activeSession;
     final messages = sid == null ? const <SessionMessage>[] : c.messagesFor(sid);
+    final showHome = widget.showHome;
+
     if (sid != _lastSession) {
       _lastSession = sid;
       _lastCount = messages.length;
@@ -360,66 +617,128 @@ class _ChatPaneState extends State<ChatPane> {
       _lastCount = messages.length;
       _maybeScroll(false);
     }
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (sid != null && !_userScrolledUp) _maybeScroll(false);
+      if (sid == null || _userScrolledUp || !_scroll.hasClients || !c.isRunning(sid)) return;
+      final p = _scroll.position;
+      if (!p.isScrollingNotifier.value && p.maxScrollExtent - p.pixels < 140) _scroll.jumpTo(p.maxScrollExtent);
     });
 
     final pendingPerms = c.permissions.where((p) => sid == null || p.sessionID == sid || p.sessionID.isEmpty).toList();
     final pendingForms = c.forms.where((f) => sid == null || f.sessionID == sid || f.sessionID.isEmpty).toList();
+    final narrow = MediaQuery.sizeOf(context).width < 900;
+    final scope = _ShellScope.maybeOf(context);
+    final usage = c.contextUsage;
+    final frac = usage != null && usage.limit > 0 ? (usage.used / usage.limit).clamp(0.0, 1.0) : 0.04;
+    final ctxText = usage != null && usage.hasData
+        ? '${(usage.used / 1000).toStringAsFixed(0)}k / ${(usage.limit / 1000).toStringAsFixed(0)}k'
+        : '';
 
-    return Scaffold(
+    final chatView = Scaffold(
       backgroundColor: colors.background,
       appBar: AppBar(
         backgroundColor: colors.background,
         elevation: 0,
         scrolledUnderElevation: 0,
-        leading: _ShellScope.maybeOf(context) != null && MediaQuery.of(context).size.width < 900
-            ? Builder(builder: (ctx) => IconButton(icon: const Icon(Icons.menu_rounded), onPressed: () => Scaffold.of(ctx).openDrawer()))
-            : null,
         automaticallyImplyLeading: false,
-        titleSpacing: _ShellScope.maybeOf(context) != null && MediaQuery.of(context).size.width < 900 ? 0 : 14,
-        title: sid == null
-            ? Row(children: [const HarvMark(size: 24), const SizedBox(width: 8), Text('HARVIS', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, letterSpacing: 1.2, color: colors.text))])
-            : GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => showSessionOptions(context),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+        titleSpacing: 4,
+        title: Row(
+          children: [
+            if (widget.onGoHome != null)
+              IconButton(
+                tooltip: 'Home',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.chevron_left_rounded, size: 24),
+                onPressed: widget.onGoHome,
+              ),
+            if (scope != null && narrow && !showHome)
+              IconButton(
+                tooltip: 'Sessions',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.menu_rounded, size: 22),
+                onPressed: scope.openSessions,
+              ),
+            const SizedBox(width: 2),
+            Expanded(
+              child: sid == null
+                  ? Text('HARVIS', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, letterSpacing: 1.2, color: colors.text))
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Flexible(child: Text(session?.displayTitle ?? 'Session', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: colors.text))),
-                        const SizedBox(width: 4),
-                        Icon(Icons.expand_more_rounded, size: 17, color: colors.textMuted),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        if (c.isSandbox) const Padding(padding: EdgeInsets.only(right: 5), child: Pill(label: 'Sandbox', color: Color(0xFFBC8CFF))),
-                        if (c.eventConnected) _dot(colors.success) else _dot(colors.warning),
-                        const SizedBox(width: 4),
-                        Flexible(
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => showSessionOptions(context),
                           child: Text(
-                            c.isOffline ? 'Offline · read-only' : (c.eventConnected ? 'live' : 'reconnecting${c.reconnectAttempt > 0 ? ' (try ${c.reconnectAttempt})' : ''}'),
+                            session?.displayTitle ?? 'Session',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: monoStyle(context, size: 10.5, color: c.isOffline ? colors.warning : colors.textMuted),
+                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: colors.text),
+                          ),
+                        ),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => _showContextSheet(context, c, usage),
+                          child: Row(
+                            children: [
+                              if (c.isSandbox) const Padding(padding: EdgeInsets.only(right: 5), child: Pill(label: 'Sandbox', color: Color(0xFFBC8CFF))),
+                              _dot(c.eventConnected ? colors.success : colors.warning),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  '${c.isOffline ? 'offline' : (c.eventConnected ? 'live' : 'reconnecting')}${ctxText.isNotEmpty ? ' · $ctxText' : ''}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: monoStyle(context, size: 11, color: c.isOffline ? colors.warning : colors.textMuted),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
-                  ],
-                ),
-              ),
+            ),
+          ],
+        ),
         actions: [
-          if (c.settings.autoPlayTts)
-            IconButton(tooltip: 'Stop speaking', icon: const Icon(Icons.volume_off_rounded, size: 20), onPressed: () => c.services.stopSpeaking())
-          else
-            IconButton(tooltip: 'Session actions', icon: const Icon(Icons.more_horiz_rounded, size: 22), onPressed: () => showSessionOptions(context)),
+          if (sid != null)
+            IconButton(
+              tooltip: 'Agent Terminal',
+              icon: const Icon(Icons.terminal_rounded, size: 20),
+              onPressed: () => c.openAgentTerminal(sid),
+            ),
+          ListenableBuilder(
+            listenable: Listenable.merge([c.settings, c.services.isSpeaking]),
+            builder: (_, __) {
+              final speaking = c.services.isSpeaking.value;
+              final on = c.settings.autoPlayTts || speaking;
+              return IconButton(
+                tooltip: speaking ? 'Stop speaking' : (c.settings.autoPlayTts ? 'Spoken replies: ON' : 'Spoken replies: OFF'),
+                icon: Icon(
+                  on ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+                  size: 20,
+                  color: on ? colors.primary : colors.textMuted,
+                ),
+                onPressed: () => _toggleTts(c),
+              );
+            },
+          ),
+          IconButton(
+            tooltip: 'Session actions',
+            icon: const Icon(Icons.more_horiz_rounded, size: 22),
+            onPressed: sid == null ? () => showNotificationsSheet(context) : () => showSessionOptions(context),
+          ),
         ],
       ),
       body: Column(
         children: [
+          SizedBox(
+            height: 2,
+            child: LinearProgressIndicator(
+              value: frac,
+              backgroundColor: colors.border,
+              color: colors.primary,
+            ),
+          ),
           if (c.phase == ConnectionPhase.offline) _OfflineBanner(controller: c),
           if (c.lastError != null && c.phase == ConnectionPhase.ready)
             Container(
@@ -436,54 +755,502 @@ class _ChatPaneState extends State<ChatPane> {
               ),
             ),
           Expanded(
-            child: sid == null
-                ? const _WelcomePane()
-                : RefreshIndicator(
-                    onRefresh: c.refreshActiveSession,
-                    child: NotificationListener<ScrollNotification>(
-                      onNotification: (n) {
-                        if (n is UserScrollNotification) {
-                          _userScrolledUp = n.direction == ScrollDirection.idle ? _userScrolledUp : (n.metrics.maxScrollExtent - n.metrics.pixels > 140);
-                        }
-                        return false;
-                      },
-                      child: ListView.builder(
-                        controller: _scroll,
-                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
-                        itemCount: messages.length + (c.messagesLoading(sid) && messages.isEmpty ? 1 : 0) + (messages.isEmpty && !c.messagesLoading(sid) ? 1 : 0),
-                        itemBuilder: (ctx, i) {
-                          if (messages.isEmpty) {
-                            if (c.messagesLoading(sid)) return const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator(strokeWidth: 2)));
-                            return EmptyState(
-                              icon: Icons.waving_hand_outlined,
-                              title: 'Start the conversation',
-                              subtitle: 'Send a prompt below. The agent runs on ${c.serverInfo?.hostname ?? 'your desktop'} in ${c.workspace}.',
-                            );
-                          }
-                          final m = messages[i];
-                          final isLast = i == messages.length - 1;
-                          return MessageTile(
-                            key: ValueKey('${sid}_${m.id}_${m.completed ?? 0}_${m.content.length}'),
-                            message: m,
-                            isLast: isLast && c.isRunning(sid),
-                            running: c.isRunning(sid),
-                            turnStartedAt: c.turnStartedAt[sid],
-                            onJumpDiff: _jumpToDiff,
-                          );
-                        },
+            child: Stack(
+              children: [
+                sid == null
+                    ? const EmptyState(
+                        icon: Icons.chat_bubble_outline_rounded,
+                        title: 'No active session',
+                        subtitle: 'Open a session from Home or the menu.',
+                      )
+                    : RefreshIndicator(
+                        onRefresh: c.refreshActiveSession,
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: (n) {
+                            final dist = n.metrics.maxScrollExtent - n.metrics.pixels;
+                            final shouldShow = dist > 90;
+                            if (shouldShow != _showJumpDown && mounted) {
+                              setState(() => _showJumpDown = shouldShow);
+                            }
+                            if (n is UserScrollNotification) {
+                              _userScrolledUp = n.direction == ScrollDirection.idle ? _userScrolledUp : (dist > 140);
+                            }
+                            return false;
+                          },
+                          child: ListView.builder(
+                            controller: _scroll,
+                            padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
+                            itemCount: messages.length + (c.messagesLoading(sid) && messages.isEmpty ? 1 : 0) + (messages.isEmpty && !c.messagesLoading(sid) ? 1 : 0),
+                            itemBuilder: (ctx, i) {
+                              if (messages.isEmpty) {
+                                if (c.messagesLoading(sid)) return const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator(strokeWidth: 2)));
+                                return EmptyState(
+                                  icon: Icons.waving_hand_outlined,
+                                  title: 'Start the conversation',
+                                  subtitle: 'Send a prompt below. The agent runs on ${c.serverInfo?.hostname ?? 'your desktop'} in ${c.workspace}.',
+                                );
+                              }
+                              final m = messages[i];
+                              final isLast = i == messages.length - 1;
+                              return MessageTile(
+                                key: ValueKey('${sid}_${m.id}'),
+                                message: m,
+                                sessionId: sid,
+                                isLast: isLast && c.isRunning(sid),
+                                running: c.isRunning(sid),
+                                turnStartedAt: c.turnStartedAt[sid],
+                                onJumpDiff: _jumpToDiff,
+                                onEditResend: (text) => _composerKey.currentState?.setDraftText(text),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                if (_showJumpDown && sid != null)
+                  Positioned(
+                    right: 14,
+                    bottom: 10,
+                    child: Material(
+                      color: colors.surfaceRaised,
+                      shape: CircleBorder(side: BorderSide(color: colors.border)),
+                      elevation: 2,
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: () => _maybeScroll(true),
+                        child: SizedBox(width: 40, height: 40, child: Icon(Icons.arrow_downward_rounded, size: 20, color: colors.text)),
                       ),
                     ),
                   ),
+              ],
+            ),
           ),
+          if (sid != null && c.sessionDiffs.isNotEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                child: ActionChip(
+                  avatar: Icon(Icons.difference_outlined, size: 15, color: colors.primary),
+                  label: Text('${c.sessionDiffs.length} file${c.sessionDiffs.length == 1 ? '' : 's'} changed', style: monoStyle(context, size: 11.5, color: colors.text)),
+                  onPressed: () => showSessionDiffSheet(context),
+                ),
+              ),
+            ),
           if (pendingPerms.isNotEmpty || pendingForms.isNotEmpty || c.inbox.isNotEmpty || (sid != null && c.resolvedPermissions.isNotEmpty))
             _PendingStrip(sessionId: sid),
-          if (sid != null) _Composer(key: ValueKey('composer_$sid'), sessionId: sid) else const _NewSessionComposer(),
+          if (sid != null)
+            _Composer(key: _composerKey, sessionId: sid)
+          else
+            const _NewSessionComposer(),
         ],
       ),
+    );
+
+    return Stack(
+      children: [
+        IgnorePointer(ignoring: showHome, child: chatView),
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 240),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (child, anim) => SlideTransition(
+            position: Tween<Offset>(begin: const Offset(-1, 0), end: Offset.zero).animate(anim),
+            child: child,
+          ),
+          child: showHome
+              ? _HomePane(
+                  key: const ValueKey('home_pane'),
+                  visible: true,
+                  onOpenSession: (id) {
+                    c.openSession(id);
+                    widget.onEnterChat?.call();
+                  },
+                  onOpenQuickPrompt: () => showQuickPromptSheet(context),
+                )
+              : const SizedBox.shrink(key: ValueKey('home_hidden')),
+        ),
+      ],
     );
   }
 
   Widget _dot(Color col) => Container(width: 7, height: 7, decoration: BoxDecoration(color: col, shape: BoxShape.circle));
+}
+
+class _HomePane extends StatefulWidget {
+  final bool visible;
+  final ValueChanged<String> onOpenSession;
+  final VoidCallback onOpenQuickPrompt;
+  const _HomePane({super.key, required this.visible, required this.onOpenSession, required this.onOpenQuickPrompt});
+
+  @override
+  State<_HomePane> createState() => _HomePaneState();
+}
+
+class _HomePaneState extends State<_HomePane> with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 2400));
+
+  @override
+  void initState() {
+    super.initState();
+    // A few pulse cycles, then the orb rests so the screen settles.
+    _playPulse(3);
+  }
+
+  Future<void> _playPulse(int cycles) async {
+    for (var i = 0; i < cycles && mounted; i++) {
+      await _pulse.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  String get _greeting {
+    final h = DateTime.now().hour;
+    if (h < 5) return 'Up late';
+    if (h < 12) return 'Good morning';
+    if (h < 18) return 'Good afternoon';
+    return 'Good evening';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppScope.of(context);
+    final colors = context.colors;
+    final scope = _ShellScope.maybeOf(context);
+    final narrow = MediaQuery.sizeOf(context).width < 900;
+    final ready = c.phase == ConnectionPhase.ready;
+    final statusColor = ready ? colors.success : colors.warning;
+    final sessions = c.visibleSessions;
+
+    Widget reveal(int index, Widget child) => _Reveal(delayMs: 60 * index, child: child);
+
+    return Material(
+      color: colors.background,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 6, 6, 2),
+            child: Row(
+              children: [
+                if (scope != null && narrow && widget.visible)
+                  IconButton(tooltip: 'Sessions', icon: const Icon(Icons.menu_rounded), onPressed: scope.openSessions),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text('HARVIS', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, letterSpacing: 1.8, color: colors.text)),
+                ),
+                IconButton(
+                  tooltip: 'Notifications',
+                  icon: const Icon(Icons.notifications_none_rounded),
+                  onPressed: () => showNotificationsSheet(context),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: c.refreshAll,
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+                children: [
+                  reveal(0, Column(
+                    children: [
+                      SizedBox(
+                        height: 128,
+                        child: AnimatedBuilder(
+                          animation: _pulse,
+                          builder: (context, _) => CustomPaint(
+                            painter: _OrbPainter(
+                              t: _pulse.value,
+                              color: statusColor,
+                              ring: colors.border,
+                            ),
+                            child: Center(child: HarvMark(size: 52)),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(_greeting, textAlign: TextAlign.center, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: colors.text)),
+                      const SizedBox(height: 2),
+                      Text('HARVIS on your desktop, in your pocket.', textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: colors.textMuted)),
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Container(width: 7, height: 7, decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle)),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              '${c.serverInfo?.hostname ?? c.profile?.name ?? 'Desktop'} · ${ready ? 'online' : 'connecting'}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: monoStyle(context, size: 11.5, color: colors.textMuted),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  )),
+                  const SizedBox(height: 18),
+                  reveal(2, FilledButton(
+                    onPressed: ready ? () => showNewSessionSheet(context) : null,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(50),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+                    ),
+                    child: const Text('+ New session', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                  )),
+                  const SizedBox(height: 22),
+                  reveal(3, const SectionTitle('Continue where you left off')),
+                  if (sessions.isEmpty)
+                    reveal(4, Panel(
+                      radius: 16,
+                      child: Text('No sessions in ${c.workspace}. Create one to get started.', style: TextStyle(fontSize: 13, color: colors.textMuted)),
+                    ))
+                  else
+                    for (var i = 0; i < sessions.take(4).length; i++)
+                      reveal(4 + i, Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Panel(
+                          radius: 16,
+                          onTap: () => widget.onOpenSession(sessions[i].id),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(sessions[i].displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: colors.text)),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${sessions[i].agent ?? 'build'}, ${sessions[i].model?.id ?? 'default'} · ${formatRelative(sessions[i].time.updated > 0 ? sessions[i].time.updated : sessions[i].time.created)}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: monoStyle(context, size: 11, color: colors.textMuted),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(Icons.chevron_right_rounded, color: colors.textMuted),
+                            ],
+                          ),
+                        ),
+                      )),
+                  reveal(1, Row(
+                    children: [
+                      Expanded(child: _StatTile(label: 'Sessions', value: sessions.length, icon: Icons.forum_outlined, color: colors.primary)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _StatTile(
+                          label: 'MCP',
+                          value: c.mcpConnectedCount,
+                          icon: Icons.hub_outlined,
+                          color: colors.success,
+                          onTap: () => scope?.selectTab(3),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _StatTile(
+                          label: 'Models',
+                          value: c.models.length,
+                          icon: Icons.memory_rounded,
+                          color: colors.secondary,
+                          onTap: () => showModelSheet(context),
+                        ),
+                      ),
+                    ],
+                  )),
+                  const SizedBox(height: 12),
+                  const SizedBox(height: 12),
+                  reveal(9, const SectionTitle('Workspace')),
+                  reveal(9, Panel(
+                    radius: 16,
+                    child: Row(
+                      children: [
+                        Icon(Icons.folder_outlined, size: 18, color: colors.primary),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text(c.workspace, maxLines: 1, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 12))),
+                        OutlinedButton(
+                          onPressed: () => showChangeWorkspaceSheet(context),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 34),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          ),
+                          child: const Text('Change', style: TextStyle(fontSize: 12.5)),
+                        ),
+                      ],
+                    ),
+                  )),
+                  const SizedBox(height: 10),
+                  reveal(10, Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      Pill(
+                        label: '${c.mcpConnectedCount}/${c.mcpServers.length} MCP',
+                        icon: Icons.hub_outlined,
+                        color: colors.success,
+                        onTap: () => scope?.selectTab(3),
+                      ),
+                      Pill(
+                        label: '${c.models.length} models',
+                        icon: Icons.memory_rounded,
+                        color: colors.primary,
+                        onTap: () => showModelSheet(context),
+                      ),
+                      Pill(
+                        label: '${c.agents.length} agents',
+                        icon: Icons.smart_toy_outlined,
+                        color: colors.secondary,
+                        onTap: () => showAgentSheet(context),
+                      ),
+                    ],
+                  )),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(28),
+              onTap: ready ? widget.onOpenQuickPrompt : null,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(28),
+                  border: Border.all(color: colors.borderStrong),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(child: Text('Quick prompt…', style: TextStyle(fontSize: 14.5, color: colors.textMuted))),
+                    Icon(Icons.bolt_rounded, size: 20, color: colors.primary),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Fades and slides a child in once, after [delayMs].
+class _Reveal extends StatefulWidget {
+  final int delayMs;
+  final Widget child;
+  const _Reveal({required this.delayMs, required this.child});
+
+  @override
+  State<_Reveal> createState() => _RevealState();
+}
+
+class _RevealState extends State<_Reveal> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
+  late final Animation<double> _curve = CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic);
+
+  @override
+  void initState() {
+    super.initState();
+    Future<void>.delayed(Duration(milliseconds: widget.delayMs), () {
+      if (mounted) _ctrl.forward();
+    });
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _curve,
+      child: widget.child,
+      builder: (context, child) => Opacity(
+        opacity: _curve.value,
+        child: Transform.translate(offset: Offset(0, (1 - _curve.value) * 14), child: child),
+      ),
+    );
+  }
+}
+
+/// Count-up stat tile for the home pane.
+class _StatTile extends StatelessWidget {
+  final String label;
+  final int value;
+  final IconData icon;
+  final Color color;
+  final VoidCallback? onTap;
+  const _StatTile({required this.label, required this.value, required this.icon, required this.color, this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Panel(
+      radius: 16,
+      onTap: onTap,
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: color),
+          const SizedBox(height: 8),
+          TweenAnimationBuilder<int>(
+            tween: IntTween(begin: 0, end: value),
+            duration: const Duration(milliseconds: 700),
+            curve: Curves.easeOutCubic,
+            builder: (context, v, _) => Text('$v', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: colors.text)),
+          ),
+          Text(label, style: TextStyle(fontSize: 11.5, color: colors.textMuted)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Pulsing concentric rings around the logo; color follows connection status.
+class _OrbPainter extends CustomPainter {
+  final double t;
+  final Color color;
+  final Color ring;
+  _OrbPainter({required this.t, required this.color, required this.ring});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final maxR = size.shortestSide / 2;
+    final base = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = ring.withValues(alpha: 0.5);
+    canvas.drawCircle(center, maxR * 0.5, base);
+    canvas.drawCircle(center, maxR * 0.78, base);
+    for (var i = 0; i < 2; i++) {
+      final phase = (t + i / 2) % 1.0;
+      final r = maxR * (0.45 + 0.55 * phase);
+      final a = (1 - phase) * 0.35;
+      canvas.drawCircle(
+        center,
+        r,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6
+          ..color = color.withValues(alpha: a),
+      );
+    }
+    canvas.drawCircle(center, 3.5, Paint()..color = color.withValues(alpha: 0.9));
+  }
+
+  @override
+  bool shouldRepaint(covariant _OrbPainter old) => old.t != t || old.color != color || old.ring != ring;
 }
 
 class _OfflineBanner extends StatelessWidget {
@@ -521,98 +1288,6 @@ class _OfflineBanner extends StatelessWidget {
   }
 }
 
-class _WelcomePane extends StatelessWidget {
-  const _WelcomePane();
-  @override
-  Widget build(BuildContext context) {
-    final c = AppScope.of(context);
-    final colors = context.colors;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 18, 18, 24),
-      children: [
-        const AsciiHarvisHero(compact: true),
-        const SizedBox(height: 8),
-        Text('HARVIS on your desktop, in your pocket.', textAlign: TextAlign.center, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: colors.text)),
-        const SizedBox(height: 4),
-        Text('OpenCode server · ${c.serverInfo?.version ?? 'unknown'} · ${c.serverInfo?.hostname ?? ''}', textAlign: TextAlign.center, style: monoStyle(context, size: 11, color: colors.textMuted)),
-        const SizedBox(height: 18),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: c.phase == ConnectionPhase.ready ? () => showNewSessionSheet(context) : null,
-                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
-                icon: const Icon(Icons.add_comment_outlined, size: 18),
-                label: const Text('New session'),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: c.phase == ConnectionPhase.ready ? () => showQuickPromptSheet(context) : null,
-                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(46)),
-                icon: const Icon(Icons.bolt_rounded, size: 18),
-                label: const Text('Quick prompt'),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 18),
-        const SectionTitle('Continue where you left off'),
-        if (c.visibleSessions.isEmpty)
-          Panel(child: Text('No sessions in ${c.workspace}. Create one to get started.', style: TextStyle(fontSize: 13, color: colors.textMuted)))
-        else
-          for (final s in c.visibleSessions.take(4))
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Panel(
-                onTap: () => c.openSession(s.id),
-                child: Row(
-                  children: [
-                    Icon((s.agent ?? 'build') == 'plan' ? Icons.checklist_rounded : Icons.bolt_rounded, size: 18, color: colors.primary),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(s.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: colors.text)),
-                          Text('${s.agent ?? 'build'} · ${s.model?.id ?? 'default'} · ${formatRelative(s.time.updated > 0 ? s.time.updated : s.time.created)}', maxLines: 1, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 11, color: colors.textMuted)),
-                        ],
-                      ),
-                    ),
-                    Icon(Icons.chevron_right_rounded, color: colors.textMuted),
-                  ],
-                ),
-              ),
-            ),
-        const SizedBox(height: 10),
-        const SectionTitle('Workspace'),
-        Panel(
-          child: Row(
-            children: [
-              Icon(Icons.folder_open_rounded, size: 18, color: colors.primary),
-              const SizedBox(width: 8),
-              Expanded(child: Text(c.workspace, style: monoStyle(context, size: 12))),
-              TextButton(onPressed: () => showChangeWorkspaceSheet(context), child: const Text('Change')),
-            ],
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            Pill(label: '${c.mcpConnectedCount}/${c.mcpServers.length} MCP connected', icon: Icons.hub_outlined, color: colors.success),
-            Pill(label: '${c.models.length} models', icon: Icons.memory_rounded, color: colors.primary),
-            Pill(label: '${c.agents.length} agents', icon: Icons.smart_toy_outlined, color: colors.secondary),
-            if (c.isSandbox) const Pill(label: 'Sandbox (local simulator)', icon: Icons.science_outlined, color: Color(0xFFBC8CFF)),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
 class _PendingStrip extends StatelessWidget {
   final String? sessionId;
   const _PendingStrip({this.sessionId});
@@ -626,7 +1301,7 @@ class _PendingStrip extends StatelessWidget {
     final showInbox = c.inbox.isNotEmpty;
     if (perms.isEmpty && forms.isEmpty && !showInbox && resolved.isEmpty) return const SizedBox.shrink();
     return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.48),
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.48),
       child: Container(
         width: double.infinity,
         decoration: BoxDecoration(color: colors.background, border: Border(top: BorderSide(color: colors.border))),
@@ -724,42 +1399,96 @@ class _ComposerState extends State<_Composer> {
   List<PromptFile> _attachments = [];
   String _delivery = 'steer';
   bool _recording = false;
+  bool _listening = false;
+  String _sttPrefix = '';
+  bool _showBuiltinKb = false;
+  bool _focused = false;
   int _recSeconds = 0;
   final List<double> _levels = [];
   Timer? _recTimer;
   Timer? _mentionDebounce;
   StreamSubscription<double>? _levelSub;
+  StreamSubscription<bool>? _playSub;
   List<FsEntry> _mentions = [];
   bool _searchingMentions = false;
   bool _sending = false;
   String? _playingPath;
 
   HarvController? _controller;
+  _ShellScope? _shell;
   bool _loaded = false;
+
+  void _onKbDismiss() {
+    if (_showBuiltinKb && mounted) _setBuiltinKb(false);
+  }
+
+  void setDraftText(String text) {
+    _text.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    _focus.requestFocus();
+    if (_controller?.settings.useBuiltinKeyboard ?? false) {
+      _setBuiltinKb(true);
+    }
+  }
+
+  void _setBuiltinKb(bool open) {
+    if (_showBuiltinKb == open) return;
+    setState(() => _showBuiltinKb = open);
+    _shell?.setBuiltinKeyboardOpen(open);
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _controller = AppScope.read(context);
+    final nextShell = _ShellScope.maybeOf(context);
+    if (nextShell?.keyboardDismiss != _shell?.keyboardDismiss) {
+      _shell?.keyboardDismiss.removeListener(_onKbDismiss);
+      nextShell?.keyboardDismiss.addListener(_onKbDismiss);
+    }
+    _shell = nextShell;
     if (!_loaded) {
       _loaded = true;
       _text.text = _controller!.settings.draftFor(widget.sessionId);
       _delivery = _controller!.settings.defaultDelivery;
       _text.addListener(_onTextChanged);
-      _player.playingStream.listen((_) {
+      _focus.addListener(_onFocusChanged);
+      _playSub = _player.playingStream.listen((_) {
         if (mounted) setState(() => _playingPath = _player.playingPath);
       });
     }
   }
 
   @override
+  void didUpdateWidget(covariant _Composer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionId != widget.sessionId && _controller != null) {
+      _controller!.settings.setDraft(oldWidget.sessionId, _text.text);
+      _text.text = _controller!.settings.draftFor(widget.sessionId);
+      _text.selection = TextSelection.collapsed(offset: _text.text.length);
+      _attachments = [];
+      _mentions = [];
+    }
+  }
+
+  void _onFocusChanged() {
+    if (mounted && _focused != _focus.hasFocus) {
+      setState(() => _focused = _focus.hasFocus);
+    }
+  }
+
+  @override
   void dispose() {
+    _shell?.keyboardDismiss.removeListener(_onKbDismiss);
+    _shell?.setBuiltinKeyboardOpen(false);
     _text.removeListener(_onTextChanged);
+    _focus.removeListener(_onFocusChanged);
     _controller?.settings.setDraft(widget.sessionId, _text.text);
+    if (_listening) _controller?.services.cancelListening();
     _text.dispose();
     _focus.dispose();
     _recTimer?.cancel();
     _levelSub?.cancel();
+    _playSub?.cancel();
     _mentionDebounce?.cancel();
     _recorder.dispose();
     _player.dispose();
@@ -769,11 +1498,18 @@ class _ComposerState extends State<_Composer> {
   void _onTextChanged() {
     final c = AppScope.read(context);
     c.settings.setDraft(widget.sessionId, _text.text);
+    _mentionDebounce?.cancel();
     final m = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(_text.text);
     if (m == null) {
-      if (_mentions.isNotEmpty || _searchingMentions) setState(() { _mentions = []; _searchingMentions = false; });
+      // Settings no longer notify on every draft keystroke, so rebuild the
+      // composer here to refresh the send button state.
+      setState(() {
+        _mentions = [];
+        _searchingMentions = false;
+      });
       return;
     }
+    setState(() {});
     final q = m.group(1) ?? '';
     _mentionDebounce?.cancel();
     _mentionDebounce = Timer(const Duration(milliseconds: 140), () => _searchMentions(q));
@@ -785,7 +1521,7 @@ class _ComposerState extends State<_Composer> {
     setState(() => _searchingMentions = true);
     try {
       final res = await t.findFs(q, directory: AppScope.read(context).workspace, limit: 12);
-      if (!mounted) return;
+      if (!mounted || !_text.text.endsWith('@$q')) return;
       setState(() {
         _mentions = res;
         _searchingMentions = false;
@@ -872,6 +1608,74 @@ class _ComposerState extends State<_Composer> {
     }
   }
 
+  Future<void> _toggleLiveStt() async {
+    final c = AppScope.read(context);
+    if (_listening) {
+      await c.services.stopListening();
+      if (mounted) setState(() => _listening = false);
+      return;
+    }
+    final ok = await c.services.requestMic();
+    if (!mounted) return;
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Microphone permission is required'), behavior: SnackBarBehavior.floating));
+      return;
+    }
+    final base = _text.text.trimRight();
+    _sttPrefix = base.isEmpty ? '' : '$base ';
+    setState(() => _listening = true);
+    final started = await c.services.startListening(
+      onResult: (words, isFinal) {
+        if (!mounted) return;
+        final combined = '$_sttPrefix$words';
+        _text.value = TextEditingValue(
+          text: combined,
+          selection: TextSelection.collapsed(offset: combined.length),
+        );
+        if (isFinal) {
+          setState(() => _listening = false);
+        }
+      },
+      onStatus: (status) {
+        if (mounted && (status == 'done' || status == 'notListening')) {
+          setState(() => _listening = false);
+        }
+      },
+      onError: (msg) {
+        if (!mounted) return;
+        setState(() => _listening = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Speech engine unavailable ($msg). Tap + or long-press Mic for voice note.'), behavior: SnackBarBehavior.floating),
+        );
+      },
+    );
+    if (!started && mounted) {
+      setState(() => _listening = false);
+      await _toggleRecord();
+    }
+  }
+
+  Future<void> _transcribeAudioAttachment(PromptFile f, int index, String localPath) async {
+    final c = AppScope.read(context);
+    if (c.companion != null && File(localPath).existsSync()) {
+      try {
+        final bytes = await File(localPath).readAsBytes();
+        final ext = localPath.split('.').last;
+        final txt = await c.companion!.transcribeAudio(bytes, ext: ext);
+        if (txt.trim().isNotEmpty && mounted) {
+          final base = _text.text.trimRight();
+          final next = base.isEmpty ? txt.trim() : '$base ${txt.trim()}';
+          _text.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: next.length));
+          setState(() => _attachments.removeAt(index));
+          return;
+        }
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() => _attachments.removeAt(index));
+    await c.sendPrompt('Transcribe this voice note and answer it.', files: [f], sessionId: widget.sessionId);
+  }
+
   Future<void> _toggleRecord() async {
     if (_recording) {
       _recTimer?.cancel();
@@ -937,11 +1741,25 @@ class _ComposerState extends State<_Composer> {
       builder: (ctx) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const SheetHeader('Attach', subtitle: 'Images are sent inline. Files are referenced by path.'),
+          const SheetHeader('Attach & tools', subtitle: 'Images, files, clipboard, slash commands, voice notes'),
           ListTile(leading: Icon(Icons.photo_camera_outlined, color: colors.primary), title: const Text('Take photo'), onTap: () { Navigator.pop(ctx); _pickImage(ImageSource.camera); }),
           ListTile(leading: Icon(Icons.photo_library_outlined, color: colors.primary), title: const Text('Choose from gallery'), onTap: () { Navigator.pop(ctx); _pickImage(ImageSource.gallery); }),
           ListTile(leading: Icon(Icons.attach_file_rounded, color: colors.primary), title: const Text('Pick files'), onTap: () { Navigator.pop(ctx); _pickFile(); }),
-          ListTile(leading: Icon(Icons.terminal_rounded, color: colors.primary), title: const Text('Insert @file mention'), onTap: () { Navigator.pop(ctx); _text.text = '${_text.text}@'; _text.selection = TextSelection.collapsed(offset: _text.text.length); _focus.requestFocus(); }),
+          ListTile(
+            leading: Icon(Icons.content_paste_rounded, color: colors.primary),
+            title: const Text('Paste clipboard'),
+            onTap: () async {
+              Navigator.pop(ctx);
+              final clip = await Clipboard.getData(Clipboard.kTextPlain);
+              final t = clip?.text ?? '';
+              if (t.isNotEmpty) {
+                setDraftText('${_text.text}$t');
+              }
+            },
+          ),
+          ListTile(leading: Icon(Icons.mic_rounded, color: colors.primary), title: const Text('Record voice note (audio file)'), onTap: () { Navigator.pop(ctx); _toggleRecord(); }),
+          ListTile(leading: Icon(Icons.terminal_rounded, color: colors.primary), title: const Text('Slash commands (/)'), onTap: () { Navigator.pop(ctx); _showSlashSheet(); }),
+          ListTile(leading: Icon(Icons.alternate_email_rounded, color: colors.primary), title: const Text('Insert @file mention'), onTap: () { Navigator.pop(ctx); setDraftText('${_text.text}@'); _onTextChanged(); }),
           const SizedBox(height: 8),
         ],
       ),
@@ -998,235 +1816,232 @@ class _ComposerState extends State<_Composer> {
     final offline = c.phase != ConnectionPhase.ready;
     final running = c.isRunning(widget.sessionId);
     final status = c.sendStatus[widget.sessionId];
-    final session = c.activeSession;
-    final usage = c.contextUsage;
     final pendingCount = c.settings.offlineOutbox[widget.sessionId]?.length ?? 0;
     final canSend = !_sending && (_text.text.trim().isNotEmpty || _attachments.isNotEmpty);
+    final builtinKb = c.settings.useBuiltinKeyboard;
+    final agentLabel = c.currentAgent;
+    final modelObj = c.currentModel;
+    final modelLabel = modelObj == null
+        ? 'model'
+        : '${modelObj.id}${modelObj.variant != null && modelObj.variant != 'default' ? ' · ${modelObj.variant}' : ''}';
+
     return Container(
-      decoration: BoxDecoration(color: colors.surface, border: Border(top: BorderSide(color: colors.border))),
+      color: colors.background,
       child: SafeArea(
         top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (usage != null && usage.hasData)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: ContextMeterBar(fraction: usage.fraction, used: usage.used, limit: usage.limit, label: 'Context · ${session?.model?.id ?? ''}'),
-                ),
-              if (_mentions.isNotEmpty || _searchingMentions)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 6),
-                  constraints: const BoxConstraints(maxHeight: 170),
-                  decoration: BoxDecoration(color: colors.surfaceRaised, borderRadius: BorderRadius.circular(10), border: Border.all(color: colors.border)),
-                  child: _searchingMentions && _mentions.isEmpty
-                      ? const Padding(padding: EdgeInsets.all(10), child: LinearProgressIndicator(minHeight: 2))
-                      : ListView.builder(
-                          shrinkWrap: true,
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          itemCount: _mentions.length,
-                          itemBuilder: (ctx, i) {
-                            final e = _mentions[i];
-                            return InkWell(
-                              onTap: () => _applyMention(e),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                child: Row(
-                                  children: [
-                                    Icon(e.isDir ? Icons.folder_outlined : Icons.description_outlined, size: 15, color: colors.primary),
-                                    const SizedBox(width: 7),
-                                    Expanded(child: Text(e.path, maxLines: 1, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 12))),
-                                  ],
-                                ),
-                              ),
-                            );
+        bottom: !_showBuiltinKb,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_mentions.isNotEmpty || _searchingMentions)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      constraints: const BoxConstraints(maxHeight: 170),
+                      decoration: BoxDecoration(color: colors.surface, borderRadius: BorderRadius.circular(16), border: Border.all(color: colors.borderStrong)),
+                      child: _searchingMentions && _mentions.isEmpty
+                          ? const Padding(padding: EdgeInsets.all(10), child: LinearProgressIndicator(minHeight: 2))
+                          : ListView.builder(
+                              shrinkWrap: true,
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              itemCount: _mentions.length,
+                              itemBuilder: (ctx, i) {
+                                final e = _mentions[i];
+                                return InkWell(
+                                  onTap: () => _applyMention(e),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                    child: Row(
+                                      children: [
+                                        Icon(e.isDir ? Icons.folder_outlined : Icons.description_outlined, size: 15, color: colors.primary),
+                                        const SizedBox(width: 8),
+                                        Expanded(child: Text(e.path, maxLines: 1, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 12))),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  if (_attachments.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (var i = 0; i < _attachments.length; i++) _attachmentChip(context, _attachments[i], i),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (_listening)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6, left: 6, right: 6),
+                      child: Row(
+                        children: [
+                          Icon(Icons.graphic_eq_rounded, color: colors.primary, size: 16),
+                          const SizedBox(width: 6),
+                          Text('Listening… speak now (tap mic to stop)', style: monoStyle(context, size: 11.5, color: colors.primary)),
+                        ],
+                      ),
+                    ),
+                  if (_recording)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(
+                        children: [
+                          Icon(Icons.fiber_manual_record, color: colors.danger, size: 14),
+                          const SizedBox(width: 6),
+                          Text('Recording ${_recSeconds ~/ 60}:${(_recSeconds % 60).toString().padLeft(2, '0')}', style: monoStyle(context, size: 11.5, color: colors.textMuted)),
+                          const Spacer(),
+                          TextButton(onPressed: _cancelRecord, child: const Text('Cancel', style: TextStyle(fontSize: 12))),
+                        ],
+                      ),
+                    ),
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    decoration: BoxDecoration(
+                      color: colors.background,
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(
+                        color: (_focused || _showBuiltinKb) ? colors.primary : colors.borderStrong,
+                        width: (_focused || _showBuiltinKb) ? 1.4 : 1.0,
+                      ),
+                    ),
+                    padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextField(
+                          controller: _text,
+                          focusNode: _focus,
+                          readOnly: _recording || builtinKb,
+                          showCursor: true,
+                          minLines: 1,
+                          maxLines: 5,
+                          onTap: builtinKb ? () => _setBuiltinKb(true) : null,
+                          textCapitalization: TextCapitalization.sentences,
+                          decoration: InputDecoration(
+                            hintText: offline ? 'Offline: prompt will be queued…' : (running ? 'Steer or queue a follow-up…' : 'Ask HARVIS, / for commands, @ for files'),
+                            filled: false,
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            isDense: true,
+                            contentPadding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+                          ),
+                          onSubmitted: (_) {
+                            if (_delivery == 'steer' || !running) _send();
                           },
                         ),
-                ),
-              if (_attachments.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (var i = 0; i < _attachments.length; i++) _attachmentChip(context, _attachments[i], i),
+                        Row(
+                          children: [
+                            IconButton(
+                              tooltip: 'Attach & commands',
+                              onPressed: _recording ? null : _attachMenu,
+                              visualDensity: VisualDensity.compact,
+                              icon: Icon(Icons.add_rounded, size: 22, color: colors.textMuted),
+                            ),
+                            _selChip(context, agentLabel, () => showAgentSheet(context)),
+                            const SizedBox(width: 6),
+                            Flexible(child: _selChip(context, modelLabel, () => showModelSheet(context))),
+                            if (running) ...[
+                              const SizedBox(width: 6),
+                              _selChip(context, _delivery, () => setState(() => _delivery = _delivery == 'steer' ? 'queue' : 'steer')),
+                            ],
+                            if (status != null && status != 'delivered')
+                              Padding(
+                                padding: const EdgeInsets.only(left: 6),
+                                child: Text(
+                                  status == 'queued' ? 'q($pendingCount)' : status,
+                                  style: monoStyle(context, size: 10.5, color: status == 'failed' ? colors.danger : colors.warning),
+                                ),
+                              ),
+                            const Spacer(),
+                            GestureDetector(
+                              onLongPress: _toggleRecord,
+                              child: IconButton(
+                                tooltip: _listening ? 'Stop dictation' : (_recording ? 'Stop recording' : 'Voice dictation (hold for audio note)'),
+                                onPressed: _recording ? _toggleRecord : _toggleLiveStt,
+                                visualDensity: VisualDensity.compact,
+                                icon: Icon(
+                                  (_listening || _recording) ? Icons.stop_circle_rounded : Icons.mic_none_rounded,
+                                  size: 21,
+                                  color: (_listening || _recording) ? colors.danger : colors.textMuted,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            if (running)
+                              IconButton.filled(
+                                tooltip: 'Stop turn',
+                                onPressed: () => c.interruptActive(),
+                                style: IconButton.styleFrom(
+                                  backgroundColor: colors.text,
+                                  foregroundColor: colors.background,
+                                  minimumSize: const Size(40, 40),
+                                  maximumSize: const Size(40, 40),
+                                  padding: EdgeInsets.zero,
+                                ),
+                                icon: const Icon(Icons.stop_rounded, size: 20),
+                              )
+                            else
+                              IconButton.filled(
+                                tooltip: 'Send',
+                                onPressed: canSend ? _send : () => _focus.requestFocus(),
+                                style: IconButton.styleFrom(
+                                  backgroundColor: canSend ? colors.text : colors.surfaceHigh,
+                                  foregroundColor: canSend ? colors.background : colors.textFaint,
+                                  minimumSize: const Size(40, 40),
+                                  maximumSize: const Size(40, 40),
+                                  padding: EdgeInsets.zero,
+                                ),
+                                icon: Icon(_sending ? Icons.hourglass_top_rounded : Icons.arrow_upward_rounded, size: 20),
+                              ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
-                ),
-              if (_recording)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Row(
-                    children: [
-                      Icon(Icons.fiber_manual_record, color: colors.danger, size: 14),
-                      const SizedBox(width: 6),
-                      Text('Recording ${_recSeconds ~/ 60}:${(_recSeconds % 60).toString().padLeft(2, '0')} · ${_recorder.elapsed.inSeconds}s', style: monoStyle(context, size: 11.5, color: colors.textMuted)),
-                      const Spacer(),
-                      TextButton(onPressed: _cancelRecord, child: const Text('Cancel', style: TextStyle(fontSize: 12)),
-                      ),
-                    ],
-                  ),
-                ),
-              if (_recording)
-                SizedBox(
-                  height: 30,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      for (final v in _levels)
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 1),
-                            child: Container(height: 4 + v * 24, decoration: BoxDecoration(color: colors.primary.withValues(alpha: 0.75), borderRadius: BorderRadius.circular(2))),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  IconButton(
-                    tooltip: 'Attach',
-                    onPressed: _recording ? null : _attachMenu,
-                    icon: Icon(Icons.add_circle_outline_rounded, size: 25, color: colors.primary),
-                  ),
-                  IconButton(
-                    tooltip: _recording ? 'Stop and attach voice note' : 'Record voice note',
-                    onPressed: _toggleRecord,
-                    icon: Icon(_recording ? Icons.stop_circle_rounded : Icons.mic_none_rounded, size: 24, color: _recording ? colors.danger : colors.textMuted),
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: _text,
-                      focusNode: _focus,
-                      enabled: !_recording,
-                      minLines: 1,
-                      maxLines: 6,
-                      textCapitalization: TextCapitalization.sentences,
-                      decoration: InputDecoration(
-                        hintText: offline ? 'Offline: prompt will be queued…' : (running ? 'Steer or queue a follow-up…' : 'Ask HARVIS… (/ commands, @ files)'),
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      ),
-                      onSubmitted: (_) {
-                        if (_delivery == 'steer' || !running) _send();
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  if (running)
-                    IconButton(
-                      tooltip: 'Stop turn',
-                      onPressed: () => c.interruptActive(),
-                      icon: Icon(Icons.stop_circle_rounded, size: 30, color: colors.danger),
-                    )
-                  else
-                    IconButton.filled(
-                      tooltip: 'Send',
-                      onPressed: canSend ? _send : null,
-                      style: IconButton.styleFrom(backgroundColor: canSend ? colors.primary : colors.surfaceHigh, foregroundColor: canSend ? colors.onPrimary : colors.textFaint, minimumSize: const Size(40, 40)),
-                      icon: Icon(_sending ? Icons.hourglass_top_rounded : Icons.arrow_upward_rounded, size: 21),
-                    ),
                 ],
               ),
-              const SizedBox(height: 4),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _toolChip(context, Icons.terminal_outlined, '/ commands', _showSlashSheet),
-                    _toolChip(context, Icons.alternate_email_rounded, '@ files', () {
-                      _text.text = '${_text.text}@';
-                      _text.selection = TextSelection.collapsed(offset: _text.text.length);
-                      _focus.requestFocus();
-                      _onTextChanged();
-                    }),
-                    _toolChip(context, Icons.smart_toy_outlined, session?.agent ?? 'agent', () => showAgentSheet(context)),
-                    _toolChip(context, Icons.memory_rounded, session?.model == null ? 'model' : '${session!.model!.id}${session.model!.variant != null && session.model!.variant != 'default' ? ' · ${session.model!.variant}' : ''}', () => showModelSheet(context)),
-                    const SizedBox(width: 4),
-                    _deliveryToggle(context, running),
-                    if (status != null)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 6),
-                        child: Pill(
-                          label: status == 'delivered' ? 'delivered' : (status == 'sending' ? 'sending…' : (status == 'queued' ? 'queued${pendingCount > 0 ? ' ($pendingCount)' : ''}' : 'failed — tap to retry')),
-                          color: status == 'failed' ? colors.danger : (status == 'queued' ? colors.warning : colors.success),
-                          icon: status == 'sending' ? Icons.sync_rounded : (status == 'queued' ? Icons.cloud_upload_outlined : (status == 'failed' ? Icons.error_outline_rounded : Icons.check_rounded)),
-                        ),
-                      ),
-                  ],
-                ),
+            ),
+            if (builtinKb && _showBuiltinKb)
+              BuiltinKeyboard(
+                controller: _text,
+                onHide: () => _setBuiltinKb(false),
+                onEnter: _send,
               ),
-            ],
-          ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _deliveryToggle(BuildContext context, bool running) {
+  Widget _selChip(BuildContext context, String label, VoidCallback onTap) {
     final colors = context.colors;
-    Widget seg(String id, String label, IconData icon) {
-      final on = _delivery == id;
-      return InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: () => setState(() => _delivery = id),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-          decoration: BoxDecoration(color: on ? colors.primarySoft : Colors.transparent, borderRadius: BorderRadius.circular(8), border: Border.all(color: on ? colors.primary : colors.border)),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 12, color: on ? colors.primary : colors.textMuted),
-              const SizedBox(width: 4),
-              Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: on ? colors.primary : colors.textMuted)),
-            ],
-          ),
+    return InkWell(
+      borderRadius: BorderRadius.circular(20),
+      onTap: onTap,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 34, maxWidth: 135),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: colors.border),
         ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(color: colors.surfaceRaised, borderRadius: BorderRadius.circular(10)),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Tooltip(message: running ? 'Steer: interrupt after the current step' : 'Steer delivery', child: seg('steer', 'Steer', Icons.alt_route_rounded)),
-          const SizedBox(width: 2),
-          Tooltip(message: 'Queue: run after the current turn finishes', child: seg('queue', 'Queue', Icons.queue_rounded)),
-        ],
-      ),
-    );
-  }
-
-  Widget _toolChip(BuildContext context, IconData icon, String label, VoidCallback onTap) {
-    final colors = context.colors;
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(color: colors.surfaceRaised, borderRadius: BorderRadius.circular(999), border: Border.all(color: colors.border)),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 13, color: colors.textMuted),
-              const SizedBox(width: 4),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 150),
-                child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 11, color: colors.textMuted)),
-              ),
-            ],
-          ),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: colors.text),
         ),
       ),
     );
@@ -1247,8 +2062,10 @@ class _ComposerState extends State<_Composer> {
           if (isImage)
             GestureDetector(
               onTap: () {
-                final bytes = base64Decode(f.uri.substring(f.uri.indexOf(',') + 1));
-                Navigator.of(context).push(MaterialPageRoute(builder: (_) => InteractiveImageViewer(bytes: bytes, title: f.name ?? 'Image')));
+                final bytes = decodeDataUrlCached(f.uri);
+                if (bytes != null) {
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => InteractiveImageViewer(bytes: bytes, title: f.name ?? 'Image')));
+                }
               },
               child: ClipRRect(borderRadius: BorderRadius.circular(6), child: SizedBox(width: 38, height: 38, child: PinchableImage(dataUrl: f.uri))),
             )
@@ -1269,10 +2086,7 @@ class _ComposerState extends State<_Composer> {
           if (isAudio && localPath != null && File(localPath).existsSync())
             TextButton(
               style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6), minimumSize: const Size(0, 28), tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-              onPressed: () {
-                setState(() => _attachments.removeAt(index));
-                AppScope.read(context).sendPrompt('Transcribe this voice note and answer it.', files: [f], sessionId: widget.sessionId);
-              },
+              onPressed: () => _transcribeAudioAttachment(f, index, localPath),
               child: const Text('Transcribe', style: TextStyle(fontSize: 11.5)),
             ),
           IconButton(
@@ -1310,84 +2124,133 @@ String _guessMime(String name) {
 
 Future<void> showNewSessionSheet(BuildContext context) async {
   final c = AppScope.read(context);
-  final colors = context.colors;
-  final titleCtrl = TextEditingController();
-  final promptCtrl = TextEditingController();
-  var agent = c.activeSession?.agent ?? (c.agents.isNotEmpty ? c.agents.firstWhere((a) => a.id == 'build', orElse: () => c.agents.first).id : 'build');
-  var sendFirst = false;
   if (!context.mounted) return;
   await showAppSheet<void>(
     context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setS) => SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SheetHeader('New session', subtitle: 'Runs on the desktop in the current workspace'),
-            TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title (optional)', hintText: 'What are we working on?', prefixIcon: Icon(Icons.title_rounded))),
-            const SizedBox(height: 10),
-            Text('AGENT', style: TextStyle(fontFamily: HarvisTheme.codeFont, fontSize: 10.5, letterSpacing: 1.1, fontWeight: FontWeight.w700, color: colors.textFaint)),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final a in c.agents.where((a) => a.mode != 'subagent' && !a.hidden))
-                  ChoiceChip(label: Text(a.name.isEmpty ? a.id : a.name), selected: agent == a.id, onSelected: (_) => setS(() => agent = a.id)),
-              ],
-            ),
-            if (c.agents.where((a) => a.id == agent).isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(c.agents.firstWhere((a) => a.id == agent).description, style: TextStyle(fontSize: 12, color: colors.textMuted, height: 1.35))),
-            const SizedBox(height: 10),
-            TextField(controller: promptCtrl, minLines: 1, maxLines: 4, decoration: const InputDecoration(labelText: 'First prompt (optional)', hintText: 'Ask HARVIS to do something…', prefixIcon: Icon(Icons.chat_bubble_outline_rounded))),
-            const SizedBox(height: 6),
-            SwitchListTile(contentPadding: EdgeInsets.zero, dense: true, title: const Text('Send the prompt immediately', style: TextStyle(fontSize: 13.5)), value: sendFirst, onChanged: (v) => setS(() => sendFirst = v)),
-            const SizedBox(height: 6),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
-              onPressed: () async {
-                final title = titleCtrl.text.trim();
-                final prompt = promptCtrl.text.trim();
-                Navigator.pop(ctx);
-                final s = await c.newSession(title: title.isEmpty ? null : title, agent: agent);
-                if (s != null && prompt.isNotEmpty && (sendFirst || title.isEmpty)) {
-                  await c.sendPrompt(prompt, sessionId: s.id, agent: agent);
-                }
-              },
-              icon: const Icon(Icons.add_comment_outlined, size: 18),
-              label: const Text('Create session'),
-            ),
-          ],
-        ),
-      ),
-    ),
+    builder: (_) => _NewSessionSheet(controller: c),
   );
-  titleCtrl.dispose();
-  promptCtrl.dispose();
+}
+
+class _NewSessionSheet extends StatefulWidget {
+  final HarvController controller;
+  const _NewSessionSheet({required this.controller});
+  @override
+  State<_NewSessionSheet> createState() => _NewSessionSheetState();
+}
+
+class _NewSessionSheetState extends State<_NewSessionSheet> {
+  final TextEditingController _titleCtrl = TextEditingController();
+  final TextEditingController _promptCtrl = TextEditingController();
+  late String _agent;
+  bool _sendFirst = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final c = widget.controller;
+    _agent = c.activeSession?.agent ?? (c.agents.isNotEmpty ? c.agents.firstWhere((a) => a.id == 'build', orElse: () => c.agents.first).id : 'build');
+  }
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _promptCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final colors = context.colors;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SheetHeader('New session', subtitle: 'Runs on the desktop in the current workspace'),
+          TextField(controller: _titleCtrl, decoration: const InputDecoration(labelText: 'Title (optional)', hintText: 'What are we working on?', prefixIcon: Icon(Icons.title_rounded))),
+          const SizedBox(height: 10),
+          Text('AGENT', style: TextStyle(fontFamily: HarvisTheme.codeFont, fontSize: 10.5, letterSpacing: 1.1, fontWeight: FontWeight.w700, color: colors.textFaint)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final a in c.agents.where((a) => a.mode != 'subagent' && !a.hidden))
+                ChoiceChip(label: Text(a.name.isEmpty ? a.id : a.name), selected: _agent == a.id, onSelected: (_) => setState(() => _agent = a.id)),
+            ],
+          ),
+          if (c.agents.where((a) => a.id == _agent).isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(c.agents.firstWhere((a) => a.id == _agent).description, style: TextStyle(fontSize: 12, color: colors.textMuted, height: 1.35))),
+          const SizedBox(height: 10),
+          TextField(controller: _promptCtrl, minLines: 1, maxLines: 4, decoration: const InputDecoration(labelText: 'First prompt (optional)', hintText: 'Ask HARVIS to do something…', prefixIcon: Icon(Icons.chat_bubble_outline_rounded))),
+          const SizedBox(height: 6),
+          SwitchListTile(contentPadding: EdgeInsets.zero, dense: true, title: const Text('Send the prompt immediately', style: TextStyle(fontSize: 13.5)), value: _sendFirst, onChanged: (v) => setState(() => _sendFirst = v)),
+          const SizedBox(height: 6),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
+            onPressed: () async {
+              final title = _titleCtrl.text.trim();
+              final prompt = _promptCtrl.text.trim();
+              final agent = _agent;
+              Navigator.pop(context);
+              final s = await c.newSession(title: title.isEmpty ? null : title, agent: agent);
+              if (s != null && prompt.isNotEmpty && (_sendFirst || title.isEmpty)) {
+                await c.sendPrompt(prompt, sessionId: s.id, agent: agent);
+              }
+            },
+            icon: const Icon(Icons.add_comment_outlined, size: 18),
+            label: const Text('Create session'),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 Future<void> showQuickPromptSheet(BuildContext context) async {
   final c = AppScope.read(context);
-  final colors = context.colors;
-  final promptCtrl = TextEditingController();
   await showAppSheet<void>(
     context,
-    builder: (ctx) => SingleChildScrollView(
+    builder: (_) => _QuickPromptSheet(controller: c),
+  );
+}
+
+class _QuickPromptSheet extends StatefulWidget {
+  final HarvController controller;
+  const _QuickPromptSheet({required this.controller});
+  @override
+  State<_QuickPromptSheet> createState() => _QuickPromptSheetState();
+}
+
+class _QuickPromptSheetState extends State<_QuickPromptSheet> {
+  final TextEditingController _promptCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _promptCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final colors = context.colors;
+    return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SheetHeader('Quick prompt', subtitle: 'Starts a new session and sends the prompt'),
-          TextField(controller: promptCtrl, autofocus: true, minLines: 2, maxLines: 6, decoration: const InputDecoration(hintText: 'Ask HARVIS…')),
+          TextField(controller: _promptCtrl, autofocus: true, minLines: 2, maxLines: 6, decoration: const InputDecoration(hintText: 'Ask HARVIS…')),
           const SizedBox(height: 10),
           FilledButton.icon(
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
             onPressed: () async {
-              final text = promptCtrl.text.trim();
+              final text = _promptCtrl.text.trim();
               if (text.isEmpty) return;
-              Navigator.pop(ctx);
+              Navigator.pop(context);
               final s = await c.newSession();
               if (s != null) await c.sendPrompt(text, sessionId: s.id);
             },
@@ -1396,9 +2259,8 @@ Future<void> showQuickPromptSheet(BuildContext context) async {
           ),
         ],
       ),
-    ),
-  );
-  promptCtrl.dispose();
+    );
+  }
 }
 
 Future<void> showSessionOptions(BuildContext context) async {
@@ -1499,20 +2361,7 @@ Future<void> showSessionActionSheet(BuildContext context, SessionInfo session) a
             leading: Icon(Icons.drive_file_rename_outline_rounded, color: colors.primary, size: 20),
             title: const Text('Rename'),
             onTap: () async {
-              final ctrl = TextEditingController(text: session.title);
-              final name = await showDialog<String>(
-                context: ctx,
-                builder: (d) => AlertDialog(
-                  backgroundColor: colors.surface,
-                  title: const Text('Rename session'),
-                  content: TextField(controller: ctrl, autofocus: true, decoration: const InputDecoration(hintText: 'Session title')),
-                  actions: [
-                    TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
-                    FilledButton(onPressed: () => Navigator.pop(d, ctrl.text), child: const Text('Save')),
-                  ],
-                ),
-              );
-              ctrl.dispose();
+              final name = await promptTextDialog(ctx, title: 'Rename session', initialValue: session.title, hintText: 'Session title');
               if (name != null && name.trim().isNotEmpty) await c.renameSession(session.id, name);
               if (ctx.mounted) Navigator.pop(ctx);
             },
@@ -1616,46 +2465,57 @@ Future<void> showArchivedSheet(BuildContext context) async {
 Future<void> showAgentSheet(BuildContext context) async {
   final c = AppScope.read(context);
   final colors = context.colors;
-  final current = c.activeSession?.agent;
+  final current = c.currentAgent;
   await showAppSheet<void>(
     context,
     builder: (ctx) => Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SheetHeader('Agent', subtitle: 'Primary agents and subagents configured on the desktop'),
+        const SheetHeader('Agent mode', subtitle: 'Primary agents switch the active chat mode; subagents can be invoked with @name'),
         Flexible(
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-            children: [
-              for (final a in c.agents)
-                ListTile(
-                  dense: true,
-                  leading: Icon((a.mode == 'subagent' || a.mode == 'all') && a.id != 'build' && a.id != 'plan' ? Icons.account_tree_outlined : Icons.smart_toy_outlined, color: a.id == current ? colors.primary : colors.textMuted, size: 20),
-                  title: Row(
-                    children: [
-                      Text(a.name.isEmpty ? a.id : a.name, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14, color: colors.text)),
-                      const SizedBox(width: 6),
-                      Pill(label: a.mode, color: a.mode == 'subagent' ? colors.secondary : colors.primary),
-                    ],
-                  ),
-                  subtitle: Text(a.description, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: colors.textMuted, height: 1.3)),
-                  trailing: a.id == current ? Icon(Icons.check_circle_rounded, color: colors.primary, size: 19) : null,
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    if (c.activeSessionId != null && a.mode != 'subagent') {
-                      await c.setActiveAgent(a.id);
-                    } else {
-                      c.services.shareText('Agent ${a.id}: ${a.description}', subject: 'Agent');
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Subagent "${a.id}" runs inside a session. Pick a primary agent for the chat.'), behavior: SnackBarBehavior.floating));
-                      }
-                    }
-                  },
+          child: c.agents.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Text('No agents reported by the desktop server.', style: TextStyle(fontSize: 13, color: colors.textMuted)),
+                )
+              : ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+                  children: [
+                    for (final a in c.agents)
+                      ListTile(
+                        dense: true,
+                        leading: Icon(
+                          a.mode == 'subagent' ? Icons.account_tree_outlined : Icons.smart_toy_outlined,
+                          color: a.id == current ? colors.primary : colors.textMuted,
+                          size: 20,
+                        ),
+                        title: Row(
+                          children: [
+                            Flexible(child: Text(a.name.isEmpty ? a.id : a.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14, color: colors.text))),
+                            const SizedBox(width: 6),
+                            Pill(label: a.mode, color: a.mode == 'subagent' ? colors.secondary : colors.primary),
+                          ],
+                        ),
+                        subtitle: a.description.isEmpty ? null : Text(a.description, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: colors.textMuted, height: 1.3)),
+                        trailing: a.id == current ? Icon(Icons.check_circle_rounded, color: colors.primary, size: 19) : null,
+                        onTap: () async {
+                          Navigator.pop(ctx);
+                          if (a.mode == 'subagent') {
+                            copyWithToast(context, '@${a.id} ', label: 'Copied @${a.id} — paste in prompt to invoke subagent');
+                          } else {
+                            await c.setActiveAgent(a.id);
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Agent switched to ${a.name.isEmpty ? a.id : a.name}'), duration: const Duration(milliseconds: 1200), behavior: SnackBarBehavior.floating),
+                              );
+                            }
+                          }
+                        },
+                      ),
+                  ],
                 ),
-            ],
-          ),
         ),
       ],
     ),
@@ -1664,107 +2524,173 @@ Future<void> showAgentSheet(BuildContext context) async {
 
 Future<void> showModelSheet(BuildContext context) async {
   final c = AppScope.read(context);
-  final colors = context.colors;
-  final current = c.activeSession?.model;
-  final selectedModel = ValueNotifier<ModelInfo?>(null);
-  selectedModel.value = c.models.where((m) => m.id == current?.id).isNotEmpty ? c.models.firstWhere((m) => m.id == current?.id) : (c.models.isNotEmpty ? c.models.first : null);
   await showAppSheet<void>(
     context,
-    builder: (ctx) => ValueListenableBuilder<ModelInfo?>(
-      valueListenable: selectedModel,
-      builder: (ctx, sel, _) => Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SheetHeader('Model & variant', subtitle: c.models.isEmpty ? 'No models reported by the server' : '${c.models.length} models available'),
-          if (sel != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('VARIANT · ${sel.name.isEmpty ? sel.id : sel.name}', style: TextStyle(fontFamily: HarvisTheme.codeFont, fontSize: 10.5, letterSpacing: 1.1, fontWeight: FontWeight.w700, color: colors.textFaint)),
-                  const SizedBox(height: 5),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final v in sel.variants)
-                        ChoiceChip(
-                          label: Text(v),
-                          selected: (current?.id == sel.id && (current?.variant ?? 'default') == v),
-                          onSelected: (_) async {
-                            Navigator.pop(ctx);
-                            await _applyModelChoice(context, sel, v);
-                          },
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text('Context ${sel.contextLimit > 0 ? sel.contextLimit : '—'} · output ${sel.outputLimit > 0 ? sel.outputLimit : '—'} · ${sel.providerID}', style: monoStyle(context, size: 11, color: colors.textMuted)),
-                ],
-              ),
-            ),
-          Flexible(
-            child: ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+    builder: (_) => _ModelSheet(controller: c),
+  );
+}
+
+class _ModelSheet extends StatefulWidget {
+  final HarvController controller;
+  const _ModelSheet({required this.controller});
+  @override
+  State<_ModelSheet> createState() => _ModelSheetState();
+}
+
+class _ModelSheetState extends State<_ModelSheet> {
+  ModelInfo? _selected;
+
+  @override
+  void initState() {
+    super.initState();
+    final c = widget.controller;
+    final current = c.currentModel;
+    _selected = c.models.where((m) => m.id == current?.id).isNotEmpty
+        ? c.models.firstWhere((m) => m.id == current?.id)
+        : (c.models.isNotEmpty ? c.models.first : null);
+  }
+
+  Future<void> _apply(ModelInfo m, {String? variant}) async {
+    await widget.controller.setActiveModel(m.ref(variant: variant));
+    if (mounted) {
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Model set to ${m.name.isEmpty ? m.id : m.name}${variant != null && variant != 'default' ? ' ($variant)' : ''}'),
+          duration: const Duration(milliseconds: 1200),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final colors = context.colors;
+    final current = c.currentModel;
+    final sel = _selected;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SheetHeader('Model & variant', subtitle: c.models.isEmpty ? 'No models reported by the server' : 'Tap any model to switch immediately'),
+        if (sel != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final m in c.models)
-                  ListTile(
-                    dense: true,
-                    leading: Icon(Icons.memory_rounded, size: 20, color: m.id == sel?.id ? colors.primary : colors.textMuted),
-                    title: Text(m.name.isEmpty ? m.id : m.name, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: colors.text)),
-                    subtitle: Text('${m.providerID}/${m.id}', style: monoStyle(context, size: 11, color: colors.textMuted)),
-                    trailing: m.id == current?.id ? Icon(Icons.check_circle_rounded, color: colors.primary, size: 18) : null,
-                    onTap: () => selectedModel.value = m,
-                  ),
+                Text('VARIANT · ${sel.name.isEmpty ? sel.id : sel.name}', style: TextStyle(fontFamily: HarvisTheme.codeFont, fontSize: 10.5, letterSpacing: 1.1, fontWeight: FontWeight.w700, color: colors.textFaint)),
+                const SizedBox(height: 5),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final v in sel.variants)
+                      ChoiceChip(
+                        label: Text(v),
+                        selected: (current?.id == sel.id && (current?.variant ?? 'default') == v),
+                        onSelected: (_) => _apply(sel, variant: v),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text('Context ${sel.contextLimit > 0 ? sel.contextLimit : '—'} · output ${sel.outputLimit > 0 ? sel.outputLimit : '—'} · ${sel.providerID}', style: monoStyle(context, size: 11, color: colors.textMuted)),
               ],
             ),
           ),
-        ],
-      ),
-    ),
-  );
-  selectedModel.dispose();
-}
-
-Future<void> _applyModelChoice(BuildContext context, ModelInfo m, String variant) async {
-  final c = AppScope.read(context);
-  if (c.activeSessionId == null) return;
-  await c.setActiveModel(m.ref(variant: variant));
+        Flexible(
+          child: c.models.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Text('No models available yet. Pull to refresh or check providers on desktop.', style: TextStyle(fontSize: 13, color: colors.textMuted)),
+                )
+              : ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+                  children: [
+                    for (final m in c.models)
+                      ListTile(
+                        dense: true,
+                        leading: Icon(Icons.memory_rounded, size: 20, color: m.id == current?.id ? colors.primary : colors.textMuted),
+                        title: Text(m.name.isEmpty ? m.id : m.name, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: colors.text)),
+                        subtitle: Text('${m.providerID}/${m.id}', style: monoStyle(context, size: 11, color: colors.textMuted)),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (m.id == current?.id) Icon(Icons.check_circle_rounded, color: colors.primary, size: 18),
+                            IconButton(
+                              tooltip: 'Pick variant',
+                              visualDensity: VisualDensity.compact,
+                              iconSize: 18,
+                              icon: Icon(Icons.tune_rounded, color: m.id == sel?.id ? colors.primary : colors.textMuted),
+                              onPressed: () => setState(() => _selected = m),
+                            ),
+                          ],
+                        ),
+                        onTap: () => _apply(m, variant: current?.id == m.id ? current?.variant : null),
+                      ),
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
 }
 
 Future<void> showChangeWorkspaceSheet(BuildContext context) async {
   final c = AppScope.read(context);
-  final colors = context.colors;
-  final ctrl = TextEditingController(text: c.workspace);
-  final dirs = <String>{c.workspace, ...c.sessions.map((s) => s.directory).where((d) => d.isNotEmpty), ...c.profiles.map((p) => p.workspace).where((w) => w.isNotEmpty)}.toList();
   await showAppSheet<void>(
     context,
-    builder: (ctx) => SingleChildScrollView(
+    builder: (_) => _ChangeWorkspaceSheet(controller: c),
+  );
+}
+
+class _ChangeWorkspaceSheet extends StatefulWidget {
+  final HarvController controller;
+  const _ChangeWorkspaceSheet({required this.controller});
+  @override
+  State<_ChangeWorkspaceSheet> createState() => _ChangeWorkspaceSheetState();
+}
+
+class _ChangeWorkspaceSheetState extends State<_ChangeWorkspaceSheet> {
+  late final TextEditingController _ctrl = TextEditingController(text: widget.controller.workspace);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final colors = context.colors;
+    final dirs = <String>{c.workspace, ...c.sessions.map((s) => s.directory).where((d) => d.isNotEmpty), ...c.profiles.map((p) => p.workspace).where((w) => w.isNotEmpty)}.toList();
+    return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SheetHeader('Workspace', subtitle: 'Directory the agent works in on the desktop'),
-          TextField(controller: ctrl, autofocus: false, decoration: const InputDecoration(labelText: 'Directory path', prefixIcon: Icon(Icons.folder_open_rounded))),
+          TextField(controller: _ctrl, autofocus: false, decoration: const InputDecoration(labelText: 'Directory path', prefixIcon: Icon(Icons.folder_open_rounded))),
           const SizedBox(height: 8),
           Wrap(
             spacing: 6,
             runSpacing: 6,
             children: [
-              for (final d in dirs) ActionChip(label: Text(d, style: monoStyle(ctx, size: 11)), onPressed: () => ctrl.text = d),
+              for (final d in dirs) ActionChip(label: Text(d, style: monoStyle(context, size: 11)), onPressed: () => _ctrl.text = d),
             ],
           ),
           const SizedBox(height: 10),
           FilledButton.icon(
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(44)),
             onPressed: () async {
-              final dir = ctrl.text.trim();
+              final dir = _ctrl.text.trim();
               if (dir.isEmpty) return;
-              Navigator.pop(ctx);
+              Navigator.pop(context);
               await c.changeWorkspace(dir);
             },
             icon: const Icon(Icons.check_rounded, size: 18),
@@ -1772,9 +2698,8 @@ Future<void> showChangeWorkspaceSheet(BuildContext context) async {
           ),
         ],
       ),
-    ),
-  );
-  ctrl.dispose();
+    );
+  }
 }
 
 Future<void> showNotificationsSheet(BuildContext context) async {
@@ -1900,80 +2825,99 @@ Future<void> showSavedPermissionsSheet(BuildContext context) async {
 
 Future<void> showWorktreesSheet(BuildContext context) async {
   final c = AppScope.read(context);
-  final colors = context.colors;
   c.refreshWorktrees();
-  final branchCtrl = TextEditingController();
-  final nameCtrl = TextEditingController();
   await showAppSheet<void>(
     context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setS) => Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SheetHeader('Worktrees', subtitle: 'Isolated git checkouts on the desktop'),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Column(
-              children: [
-                Row(
+    builder: (_) => _WorktreesSheet(controller: c),
+  );
+}
+
+class _WorktreesSheet extends StatefulWidget {
+  final HarvController controller;
+  const _WorktreesSheet({required this.controller});
+  @override
+  State<_WorktreesSheet> createState() => _WorktreesSheetState();
+}
+
+class _WorktreesSheetState extends State<_WorktreesSheet> {
+  final TextEditingController _branchCtrl = TextEditingController();
+  final TextEditingController _nameCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _branchCtrl.dispose();
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final colors = context.colors;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SheetHeader('Worktrees', subtitle: 'Isolated git checkouts on the desktop'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(child: TextField(controller: _branchCtrl, decoration: const InputDecoration(labelText: 'Branch (optional)', isDense: true, prefixIcon: Icon(Icons.call_split_rounded, size: 18)))),
+                  const SizedBox(width: 8),
+                  Expanded(child: TextField(controller: _nameCtrl, decoration: const InputDecoration(labelText: 'Name (optional)', isDense: true, prefixIcon: Icon(Icons.label_outline_rounded, size: 18)))),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    await c.createWorktree(branch: _branchCtrl.text.trim().isEmpty ? null : _branchCtrl.text.trim(), name: _nameCtrl.text.trim().isEmpty ? null : _nameCtrl.text.trim());
+                    _branchCtrl.clear();
+                    _nameCtrl.clear();
+                    if (mounted) setState(() {});
+                  },
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('Create worktree'),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Flexible(
+          child: c.worktrees.isEmpty
+              ? Padding(padding: const EdgeInsets.all(20), child: Text('No worktrees found${c.activeSession?.projectID.isEmpty ?? true ? ' (open a session first)' : ''}.', textAlign: TextAlign.center, style: TextStyle(color: colors.textMuted)))
+              : ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
                   children: [
-                    Expanded(child: TextField(controller: branchCtrl, decoration: const InputDecoration(labelText: 'Branch (optional)', isDense: true, prefixIcon: Icon(Icons.call_split_rounded, size: 18)))),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name (optional)', isDense: true, prefixIcon: Icon(Icons.label_outline_rounded, size: 18)))),
+                    for (final w in c.worktrees)
+                      ListTile(
+                        dense: true,
+                        leading: Icon(Icons.account_tree_outlined, size: 20, color: colors.primary),
+                        title: Text(w.directory.split('/').last, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                        subtitle: Text('${w.directory}${w.strategy == null ? '' : ' · ${w.strategy}'}', maxLines: 2, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 11, color: colors.textMuted)),
+                        trailing: IconButton(
+                          tooltip: 'Remove worktree',
+                          icon: Icon(Icons.delete_outline_rounded, size: 19, color: colors.danger),
+                          onPressed: () async {
+                            final ok = await confirmDialog(context, title: 'Remove worktree?', message: w.directory, confirm: 'Remove', destructive: true);
+                            if (ok == true) {
+                              await c.removeWorktree(w.directory, force: true);
+                              if (mounted) setState(() {});
+                            }
+                          },
+                        ),
+                      ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: () async {
-                      await c.createWorktree(branch: branchCtrl.text.trim().isEmpty ? null : branchCtrl.text.trim(), name: nameCtrl.text.trim().isEmpty ? null : nameCtrl.text.trim());
-                      branchCtrl.clear();
-                      nameCtrl.clear();
-                      if (ctx.mounted) setS(() {});
-                    },
-                    icon: const Icon(Icons.add_rounded, size: 18),
-                    label: const Text('Create worktree'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Flexible(
-            child: c.worktrees.isEmpty
-                ? Padding(padding: const EdgeInsets.all(20), child: Text('No worktrees found${c.activeSession?.projectID.isEmpty ?? true ? ' (open a session first)' : ''}.', textAlign: TextAlign.center, style: TextStyle(color: colors.textMuted)))
-                : ListView(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-                    children: [
-                      for (final w in c.worktrees)
-                        ListTile(
-                          dense: true,
-                          leading: Icon(Icons.account_tree_outlined, size: 20, color: colors.primary),
-                          title: Text(w.directory.split('/').last, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                          subtitle: Text('${w.directory}${w.strategy == null ? '' : ' · ${w.strategy}'}', maxLines: 2, overflow: TextOverflow.ellipsis, style: monoStyle(ctx, size: 11, color: colors.textMuted)),
-                          trailing: IconButton(
-                                  tooltip: 'Remove worktree',
-                                  icon: Icon(Icons.delete_outline_rounded, size: 19, color: colors.danger),
-                                  onPressed: () async {
-                                    final ok = await confirmDialog(context, title: 'Remove worktree?', message: w.directory, confirm: 'Remove', destructive: true);
-                                    if (ok == true) {
-                                      await c.removeWorktree(w.directory, force: true);
-                                      if (ctx.mounted) setS(() {});
-                                    }
-                                  },
-                                ),
-                        ),
-                    ],
-                  ),
-          ),
-        ],
-      ),
-    ),
-  );
-  branchCtrl.dispose();
-  nameCtrl.dispose();
+        ),
+      ],
+    );
+  }
 }
 
 Future<void> showPlansSheet(BuildContext context) async {
@@ -2038,12 +2982,37 @@ Future<void> showPlansSheet(BuildContext context) async {
 
 Future<void> showPlanViewer(BuildContext context, String path, String body) async {
   final c = AppScope.read(context);
-  final colors = context.colors;
-  final sessionId = c.activeSessionId;
-  final reviseCtrl = TextEditingController();
   await showAppSheet<void>(
     context,
-    builder: (ctx) => Column(
+    builder: (_) => _PlanViewerSheet(controller: c, path: path, body: body),
+  );
+}
+
+class _PlanViewerSheet extends StatefulWidget {
+  final HarvController controller;
+  final String path;
+  final String body;
+  const _PlanViewerSheet({required this.controller, required this.path, required this.body});
+  @override
+  State<_PlanViewerSheet> createState() => _PlanViewerSheetState();
+}
+
+class _PlanViewerSheetState extends State<_PlanViewerSheet> {
+  final TextEditingController _reviseCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _reviseCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final colors = context.colors;
+    final sessionId = c.activeSessionId;
+    final path = widget.path;
+    return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2051,7 +3020,7 @@ Future<void> showPlanViewer(BuildContext context, String path, String body) asyn
         Flexible(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Panel(child: MarkdownBlock(body)),
+            child: Panel(child: MarkdownBlock(widget.body)),
           ),
         ),
         Padding(
@@ -2059,16 +3028,16 @@ Future<void> showPlanViewer(BuildContext context, String path, String body) asyn
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              TextField(controller: reviseCtrl, minLines: 1, maxLines: 3, decoration: const InputDecoration(hintText: 'What should change? (for Revise)', isDense: true, prefixIcon: Icon(Icons.edit_outlined, size: 18))),
+              TextField(controller: _reviseCtrl, minLines: 1, maxLines: 3, decoration: const InputDecoration(hintText: 'What should change? (for Revise)', isDense: true, prefixIcon: Icon(Icons.edit_outlined, size: 18))),
               const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
                       onPressed: () async {
-                        final msg = reviseCtrl.text.trim();
+                        final msg = _reviseCtrl.text.trim();
                         if (msg.isEmpty) return;
-                        Navigator.pop(ctx);
+                        Navigator.pop(context);
                         if (sessionId == null) {
                           c.notifyUser('Revise plan', 'Open a session, then send: Revise $path: $msg');
                         } else if (c.phase == ConnectionPhase.ready) {
@@ -2084,7 +3053,7 @@ Future<void> showPlanViewer(BuildContext context, String path, String body) asyn
                     child: FilledButton.icon(
                       style: FilledButton.styleFrom(backgroundColor: colors.success, foregroundColor: Colors.black),
                       onPressed: () async {
-                        Navigator.pop(ctx);
+                        Navigator.pop(context);
                         if (sessionId == null) {
                           c.notifyUser('Approve plan', 'Open a session, then send: Approve $path');
                         } else if (c.phase == ConnectionPhase.ready) {
@@ -2099,7 +3068,7 @@ Future<void> showPlanViewer(BuildContext context, String path, String body) asyn
               ),
               TextButton(
                 onPressed: () {
-                  Navigator.pop(ctx);
+                  Navigator.pop(context);
                   c.notifyUser('Plan closed', 'No changes sent for $path');
                 },
                 child: Text('Cancel', style: TextStyle(color: colors.textMuted)),
@@ -2108,7 +3077,6 @@ Future<void> showPlanViewer(BuildContext context, String path, String body) asyn
           ),
         ),
       ],
-    ),
-  );
-  reviseCtrl.dispose();
+    );
+  }
 }

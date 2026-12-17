@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'models.dart';
 import 'transport.dart';
@@ -701,6 +702,9 @@ class SimulatorTransport implements OpenCodeTransport {
     if (content == null) throw const TransportException('File not found', TransportErrorKind.notFound, status: 404, tag: 'FileNotFoundError');
     return content;
   }
+
+  @override
+  Future<List<int>> readFsBytes(String path, {String? directory}) async => utf8.encode(await readFs(path, directory: directory));
 
   @override
   Future<List<FsEntry>> findFs(String query, {String? directory, int limit = 30}) async {

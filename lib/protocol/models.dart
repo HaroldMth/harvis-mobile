@@ -1002,7 +1002,11 @@ class ModelInfo {
     );
   }
 
-  ModelRef ref({String? variant}) => ModelRef(id: id, providerID: providerID, variant: variant);
+  ModelRef ref({String? variant}) => ModelRef(
+        id: id,
+        providerID: providerID,
+        variant: (variant == null || variant == 'default') ? null : variant,
+      );
 
   factory ModelInfo.fromJsonWithProvider(String providerID, Map<String, dynamic> j) {
     final m = ModelInfo.fromJson({...j, 'providerID': providerID});

@@ -20,7 +20,18 @@ class MessageTile extends StatelessWidget {
   final bool running;
   final int? turnStartedAt;
   final JumpToDiff? onJumpDiff;
-  const MessageTile({super.key, required this.message, this.isLast = false, this.running = false, this.turnStartedAt, this.onJumpDiff});
+  final String? sessionId;
+  final ValueChanged<String>? onEditResend;
+  const MessageTile({
+    super.key,
+    required this.message,
+    this.isLast = false,
+    this.running = false,
+    this.turnStartedAt,
+    this.onJumpDiff,
+    this.sessionId,
+    this.onEditResend,
+  });
 
   String _copyText() {
     if (message.type == 'assistant') {
@@ -50,6 +61,15 @@ class MessageTile extends StatelessWidget {
                 copyWithToast(context, text, label: 'Copied');
               },
             ),
+          if (message.type == 'user' && onEditResend != null && hasText)
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('Edit and resend'),
+              onTap: () {
+                Navigator.pop(ctx);
+                onEditResend!(text);
+              },
+            ),
           if (hasText)
             ListTile(
               leading: const Icon(Icons.volume_up_rounded),
@@ -57,7 +77,6 @@ class MessageTile extends StatelessWidget {
               onTap: () {
                 Navigator.pop(ctx);
                 c.services.speak(text);
-                c.notifyUser('Reading aloud', 'Tap Stop speaking in the chat menu to stop.');
               },
             ),
           if (hasText)
@@ -67,6 +86,15 @@ class MessageTile extends StatelessWidget {
               onTap: () {
                 Navigator.pop(ctx);
                 c.services.shareText(text, subject: 'HARVIS export');
+              },
+            ),
+          if (message.type == 'assistant' && sessionId != null)
+            ListTile(
+              leading: const Icon(Icons.refresh_rounded),
+              title: const Text('Regenerate response'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await c.regenerateAssistantMessage(sessionId!, message.id);
               },
             ),
           if (message.id.isNotEmpty && !message.id.startsWith('msg_local_') && !message.id.startsWith('stream_'))
@@ -97,16 +125,29 @@ class MessageTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final ctrl = AppScope.read(context);
+    final sid = sessionId ?? ctrl.activeSessionId;
+    final isStreaming = isLast && running;
+    final copyText = _copyText();
     Widget body;
     switch (message.type) {
       case 'user':
         body = _UserBubble(message: message);
         break;
       case 'assistant':
-        body = _AssistantBody(message: message, running: running && isLast, turnStartedAt: turnStartedAt, onJumpDiff: onJumpDiff);
+        body = _AssistantBody(
+          message: message,
+          running: isStreaming,
+          turnStartedAt: turnStartedAt,
+          onJumpDiff: onJumpDiff,
+          sessionId: sid,
+          onRegenerate: (!isStreaming && sid != null) ? () => ctrl.regenerateAssistantMessage(sid, message.id) : null,
+          onOpenMore: () => _longPress(context),
+          copyText: copyText,
+        );
         break;
       case 'shell':
-        body = _ShellMessage(message: message);
+        body = _ShellMessage(message: message, sessionId: sid);
         break;
       case 'compaction':
         body = Panel(
@@ -159,22 +200,20 @@ class MessageTile extends StatelessWidget {
       default:
         body = Text(message.text.isNotEmpty ? message.text : '[${message.type}]', style: TextStyle(fontSize: 13, color: c.textMuted));
     }
-    if (!isLast) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 10),
+    return RepaintBoundary(
+      child: Padding(
+        padding: EdgeInsets.only(bottom: message.type == 'user' ? 16 : 18),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onLongPress: () => _longPress(context),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [body]),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              body,
+              if (isLast && running && message.type != 'assistant') const _StreamingTail(),
+            ],
+          ),
         ),
-      );
-    }
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onLongPress: () => _longPress(context),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [body, const _StreamingTail()]),
       ),
     );
   }
@@ -248,10 +287,14 @@ class _UserBubble extends StatelessWidget {
     return Align(
       alignment: Alignment.centerRight,
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.86),
+        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.85),
         child: Container(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-          decoration: BoxDecoration(color: c.primary.withValues(alpha: 0.14), borderRadius: const BorderRadius.only(topLeft: Radius.circular(14), topRight: Radius.circular(14), bottomLeft: Radius.circular(14), bottomRight: Radius.circular(4)), border: Border.all(color: c.primary.withValues(alpha: 0.32))),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+          decoration: BoxDecoration(
+            color: c.userBubble,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: c.userBubbleBorder),
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -301,11 +344,7 @@ class _UserBubble extends StatelessWidget {
 Uint8List? _decodeDataUrl(String uri) {
   final i = uri.indexOf(',');
   if (i < 0) return null;
-  try {
-    return base64Decode(uri.substring(i + 1));
-  } catch (_) {
-    return null;
-  }
+  return decodeDataUrlCached(uri);
 }
 
 class _AssistantBody extends StatelessWidget {
@@ -313,49 +352,129 @@ class _AssistantBody extends StatelessWidget {
   final bool running;
   final int? turnStartedAt;
   final JumpToDiff? onJumpDiff;
-  const _AssistantBody({required this.message, this.running = false, this.turnStartedAt, this.onJumpDiff});
+  final String? sessionId;
+  final VoidCallback? onRegenerate;
+  final VoidCallback? onOpenMore;
+  final String copyText;
+  const _AssistantBody({
+    required this.message,
+    this.running = false,
+    this.turnStartedAt,
+    this.onJumpDiff,
+    this.sessionId,
+    this.onRegenerate,
+    this.onOpenMore,
+    this.copyText = '',
+  });
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final ctrl = AppScope.read(context);
     final parts = message.content.where((p) => p.type != 'text' || p.text.trim().isNotEmpty).toList();
-    if (parts.isEmpty) return const SizedBox.shrink();
+    if (parts.isEmpty && !running) return const SizedBox.shrink();
+    final modelLabel = message.model?.short ?? message.agent ?? '';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (message.agent != null || message.model != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 4, left: 2),
-            child: Row(
-              children: [
-                Icon(Icons.smart_toy_outlined, size: 13, color: c.textFaint),
-                const SizedBox(width: 5),
-                Flexible(
-                  child: Text(
-                    '${message.agent ?? 'agent'}${message.model == null ? '' : ' · ${message.model!.id}'}${message.model?.variant != null && message.model!.variant != 'default' ? ' · ${message.model!.variant}' : ''}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: monoStyle(context, size: 10.5, color: c.textFaint),
-                  ),
-                ),
-              ],
-            ),
-          ),
         for (final p in parts)
           if (p.type == 'reasoning')
             ReasoningBlock(text: p.text, live: running && p == parts.last, startedAt: turnStartedAt)
           else if (p.type == 'tool')
-            ToolCard(part: p, live: running, onJumpDiff: onJumpDiff)
+            ToolCard(part: p, live: running, onJumpDiff: onJumpDiff, sessionId: sessionId)
           else
             Padding(
-              padding: const EdgeInsets.only(top: 2, bottom: 2),
+              padding: const EdgeInsets.only(top: 2, bottom: 4),
               child: MarkdownBlock(p.text),
             ),
+        if (running)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 6),
+            child: _StreamingTail(),
+          ),
         if (message.errorText != null && message.errorText!.trim().isNotEmpty)
           Container(
             margin: const EdgeInsets.only(top: 6),
             padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(color: c.dangerSoft, borderRadius: BorderRadius.circular(10), border: Border.all(color: c.danger.withValues(alpha: 0.4))),
+            decoration: BoxDecoration(color: c.dangerSoft, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.danger.withValues(alpha: 0.4))),
             child: Text(message.errorText!, style: monoStyle(context, size: 12, color: c.danger, height: 1.4)),
+          ),
+        if (!running && (copyText.trim().isNotEmpty || parts.isNotEmpty))
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: 'Regenerate',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  iconSize: 18,
+                  color: c.textMuted,
+                  onPressed: onRegenerate,
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+                IconButton(
+                  tooltip: 'Copy',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  iconSize: 17,
+                  color: c.textMuted,
+                  onPressed: copyText.trim().isEmpty ? null : () => copyWithToast(context, copyText, label: 'Copied'),
+                  icon: const Icon(Icons.copy_rounded),
+                ),
+                IconButton(
+                  tooltip: 'Share',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  iconSize: 17,
+                  color: c.textMuted,
+                  onPressed: copyText.trim().isEmpty ? null : () => ctrl.services.shareText(copyText, subject: 'HARVIS reply'),
+                  icon: const Icon(Icons.ios_share_rounded),
+                ),
+                ValueListenableBuilder<bool>(
+                  valueListenable: ctrl.services.isSpeaking,
+                  builder: (_, speaking, __) => IconButton(
+                    tooltip: speaking ? 'Stop speaking' : 'Read aloud',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                    iconSize: 18,
+                    color: speaking ? c.primary : c.textMuted,
+                    onPressed: () {
+                      if (speaking) {
+                        ctrl.services.stopSpeaking();
+                      } else if (copyText.trim().isNotEmpty) {
+                        ctrl.services.speak(copyText);
+                      }
+                    },
+                    icon: Icon(speaking ? Icons.stop_circle_outlined : Icons.volume_up_rounded),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'More',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  iconSize: 18,
+                  color: c.textMuted,
+                  onPressed: onOpenMore,
+                  icon: const Icon(Icons.more_horiz_rounded),
+                ),
+                if (modelLabel.isNotEmpty) ...[
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      modelLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: monoStyle(context, size: 11, color: c.textFaint),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
       ],
     );
@@ -430,10 +549,6 @@ class _ReasoningBlockState extends State<ReasoningBlock> {
                     const SizedBox(width: 6),
                     Text('${elapsed.toStringAsFixed(1)}s', style: monoStyle(context, size: 11.5, color: c.secondary)),
                   ],
-                  if (!widget.live) ...[
-                    const SizedBox(width: 6),
-                    if (messageDuration(widget.text) != null) Text(messageDuration(widget.text)!, style: monoStyle(context, size: 11, color: c.textFaint)),
-                  ],
                   const Spacer(),
                   if (!_open && preview.isNotEmpty)
                     Flexible(child: Text(preview, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: c.textFaint))),
@@ -453,15 +568,25 @@ class _ReasoningBlockState extends State<ReasoningBlock> {
       ),
     );
   }
-
-  String? messageDuration(String text) => null;
 }
 
-class ToolCard extends StatelessWidget {
+class ToolCard extends StatefulWidget {
   final ContentPart part;
   final bool live;
   final JumpToDiff? onJumpDiff;
-  const ToolCard({super.key, required this.part, this.live = false, this.onJumpDiff});
+  final String? sessionId;
+  const ToolCard({super.key, required this.part, this.live = false, this.onJumpDiff, this.sessionId});
+  @override
+  State<ToolCard> createState() => _ToolCardState();
+}
+
+class _ToolCardState extends State<ToolCard> {
+  bool _wrap = false;
+  bool _expanded = false;
+
+  ContentPart get part => widget.part;
+  bool get live => widget.live;
+  JumpToDiff? get onJumpDiff => widget.onJumpDiff;
 
   (IconData, String) _describe() {
     final n = (part.name ?? 'tool').toLowerCase();
@@ -526,7 +651,6 @@ class ToolCard extends StatelessWidget {
     final running = st?.isRunning ?? false;
     final error = st?.isError ?? false;
     final completed = st?.isCompleted ?? false;
-    final statusColor = error ? colors.danger : (completed ? colors.success : (running ? colors.warning : colors.textMuted));
     final out = stripAnsi(st?.outputText ?? '').trim();
     final patch = _diffPatch();
     final file = _fileOf();
@@ -536,49 +660,69 @@ class ToolCard extends StatelessWidget {
     final additions = (st?.metadata['additions'] as num?)?.toInt() ?? (patch == null ? 0 : RegExp(r'^\+', multiLine: true).allMatches(patch).length);
     final deletions = (st?.metadata['deletions'] as num?)?.toInt() ?? (patch == null ? 0 : RegExp(r'^-', multiLine: true).allMatches(patch).length);
 
-    final header = Row(
-      children: [
-        Container(width: 30, height: 30, decoration: BoxDecoration(color: statusColor.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(8)), child: Icon(icon, size: 17, color: statusColor)),
-        const SizedBox(width: 9),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+    final sid = widget.sessionId ?? c.activeSessionId;
+    final header = InkWell(
+      onTap: out.isEmpty && patch == null ? null : () => setState(() => _expanded = !_expanded),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: error ? colors.danger : (running ? colors.warning : colors.textMuted)),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(part.name ?? 'tool', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: colors.text)),
-                  if (patch != null) ...[
-                    const SizedBox(width: 8),
-                    Text('+$additions', style: monoStyle(context, size: 11, color: colors.success, weight: FontWeight.w700)),
-                    const SizedBox(width: 4),
-                    Text('-$deletions', style: monoStyle(context, size: 11, color: colors.danger, weight: FontWeight.w700)),
-                  ],
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          subtitle.isNotEmpty && isShell ? subtitle.replaceAll('\n', ' ') : (part.name ?? 'tool'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: colors.text),
+                        ),
+                      ),
+                      if (patch != null) ...[
+                        const SizedBox(width: 8),
+                        Text('+$additions', style: monoStyle(context, size: 11, color: colors.success, weight: FontWeight.w700)),
+                        const SizedBox(width: 4),
+                        Text('-$deletions', style: monoStyle(context, size: 11, color: colors.danger, weight: FontWeight.w700)),
+                      ],
+                    ],
+                  ),
+                  if (subtitle.isNotEmpty && !isShell)
+                    Text(
+                      subtitle.replaceAll('\n', ' '),
+                      maxLines: isSub ? 3 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: monoStyle(context, size: 11.5, color: colors.textMuted),
+                    ),
                 ],
               ),
-              if (subtitle.isNotEmpty)
-                Text(
-                  subtitle.replaceAll('\n', ' '),
-                  maxLines: isSub ? 3 : 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: monoStyle(context, size: 11.5, color: colors.textMuted),
-                ),
+            ),
+            const SizedBox(width: 6),
+            if (running) const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+            if (running && isShell && live)
+              IconButton(
+                tooltip: 'Stop command',
+                visualDensity: VisualDensity.compact,
+                iconSize: 19,
+                onPressed: () => c.interruptActive(),
+                icon: Icon(Icons.stop_circle_outlined, color: colors.danger),
+              ),
+            if (completed && !running) Text(isShell ? 'done' : 'ok', style: monoStyle(context, size: 11, color: colors.textMuted)),
+            if (error) Text('failed', style: monoStyle(context, size: 11, color: colors.danger)),
+            if (out.isNotEmpty || patch != null) ...[
+              const SizedBox(width: 4),
+              Icon((_expanded || live || error || patch != null) ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18, color: colors.textMuted),
             ],
-          ),
+          ],
         ),
-        const SizedBox(width: 6),
-        if (running) const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-        if (running && isShell && live)
-          IconButton(
-            tooltip: 'Stop command',
-            visualDensity: VisualDensity.compact,
-            iconSize: 20,
-            onPressed: () => c.interruptActive(),
-            icon: Icon(Icons.stop_circle_outlined, color: colors.danger),
-          ),
-        if (completed) Icon(Icons.check_circle_rounded, size: 17, color: colors.success),
-        if (error) Icon(Icons.cancel_rounded, size: 17, color: colors.danger),
-      ],
+      ),
     );
+
+    final showDetails = _expanded || live || error || (patch != null && patch.trim().isNotEmpty);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -587,7 +731,7 @@ class ToolCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(padding: const EdgeInsets.fromLTRB(10, 8, 6, 8), child: header),
+          header,
           if (imageUrl != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
@@ -599,7 +743,7 @@ class ToolCard extends StatelessWidget {
                 child: SizedBox(height: 150, child: ClipRRect(borderRadius: BorderRadius.circular(8), child: PinchableImage(dataUrl: imageUrl))),
               ),
             ),
-          if (patch != null && patch.trim().isNotEmpty && !running)
+          if (showDetails && patch != null && patch.trim().isNotEmpty && !running)
             Padding(
               padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
               child: Column(
@@ -655,7 +799,7 @@ class ToolCard extends StatelessWidget {
                 ],
               ),
             ),
-          if (out.isNotEmpty && !isSub && patch == null)
+          if (showDetails && out.isNotEmpty && !isSub && patch == null)
             Container(
               decoration: BoxDecoration(color: colors.codeBackground, border: Border(top: BorderSide(color: colors.border))),
               padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
@@ -664,18 +808,43 @@ class ToolCard extends StatelessWidget {
                 children: [
                   Expanded(
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 140),
+                      constraints: const BoxConstraints(maxHeight: 160),
                       child: SingleChildScrollView(
-                        child: SelectableText(out.length > 4000 ? '${out.substring(0, 4000)}\n…' : out, style: monoStyle(context, size: 11.5, color: error ? colors.danger : colors.textMuted, height: 1.4)),
+                        child: _wrap
+                            ? SelectableText(out.length > 6000 ? '${out.substring(0, 6000)}\n…' : out, style: monoStyle(context, size: 11.5, color: error ? colors.danger : colors.textMuted, height: 1.45))
+                            : SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: SelectableText(out.length > 6000 ? '${out.substring(0, 6000)}\n…' : out, style: monoStyle(context, size: 11.5, color: error ? colors.danger : colors.textMuted, height: 1.45)),
+                              ),
                       ),
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Fullscreen ANSI output',
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 17,
-                    onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FullscreenCodePage(code: out, language: isShell ? 'ansi shell' : null, title: part.name ?? 'Output'))),
-                    icon: Icon(Icons.open_in_full_rounded, color: colors.textMuted),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: _wrap ? 'Horizontal scroll' : 'Wrap lines',
+                        visualDensity: VisualDensity.compact,
+                        iconSize: 16,
+                        onPressed: () => setState(() => _wrap = !_wrap),
+                        icon: Icon(_wrap ? Icons.wrap_text_rounded : Icons.view_column_outlined, color: _wrap ? colors.primary : colors.textMuted),
+                      ),
+                      if (isShell && sid != null)
+                        IconButton(
+                          tooltip: 'Watch in Terminal',
+                          visualDensity: VisualDensity.compact,
+                          iconSize: 16,
+                          onPressed: () => c.openAgentTerminal(sid),
+                          icon: Icon(Icons.open_in_new_rounded, color: colors.textMuted),
+                        ),
+                      IconButton(
+                        tooltip: 'Fullscreen output',
+                        visualDensity: VisualDensity.compact,
+                        iconSize: 16,
+                        onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FullscreenCodePage(code: out, language: isShell ? 'ansi shell' : null, title: part.name ?? 'Output'))),
+                        icon: Icon(Icons.open_in_full_rounded, color: colors.textMuted),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -693,15 +862,24 @@ class ToolCard extends StatelessWidget {
   }
 }
 
-class _ShellMessage extends StatelessWidget {
+class _ShellMessage extends StatefulWidget {
   final SessionMessage message;
-  const _ShellMessage({required this.message});
+  final String? sessionId;
+  const _ShellMessage({required this.message, this.sessionId});
+  @override
+  State<_ShellMessage> createState() => _ShellMessageState();
+}
+
+class _ShellMessageState extends State<_ShellMessage> {
+  bool _wrap = false;
+
   @override
   Widget build(BuildContext context) {
     final c = AppScope.of(context);
     final colors = context.colors;
-    final out = stripAnsi(message.shellOutput ?? '');
-    final running = message.shellStatus == 'running';
+    final out = stripAnsi(widget.message.shellOutput ?? '');
+    final running = widget.message.shellStatus == 'running';
+    final sid = widget.sessionId ?? c.activeSessionId;
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(color: colors.codeBackground, borderRadius: BorderRadius.circular(12), border: Border.all(color: colors.border)),
@@ -716,7 +894,7 @@ class _ShellMessage extends StatelessWidget {
               children: [
                 Icon(Icons.terminal_rounded, size: 15, color: colors.primary),
                 const SizedBox(width: 6),
-                Expanded(child: Text('\$ ${message.shellCommand ?? ''}', style: monoStyle(context, size: 12, color: colors.text, weight: FontWeight.w600))),
+                Expanded(child: Text('\$ ${widget.message.shellCommand ?? ''}', maxLines: 2, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 12, color: colors.text, weight: FontWeight.w600))),
                 if (running)
                   IconButton(
                     visualDensity: VisualDensity.compact,
@@ -724,25 +902,58 @@ class _ShellMessage extends StatelessWidget {
                     iconSize: 19,
                     onPressed: c.interruptActive,
                     icon: Icon(Icons.stop_circle_outlined, color: colors.danger),
-                  )
-                else
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: 'Fullscreen',
-                    iconSize: 17,
-                    onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FullscreenCodePage(code: '\$ ${message.shellCommand ?? ''}\n$out', language: 'shell', title: 'Shell'))),
-                    icon: Icon(Icons.open_in_full_rounded, color: colors.textMuted),
                   ),
               ],
             ),
           ),
-          if (out.trim().isNotEmpty)
+          if (out.trim().isNotEmpty) ...[
             ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 180),
-              child: SingleChildScrollView(padding: const EdgeInsets.all(10), child: SelectableText(out, style: monoStyle(context, size: 11.5, color: colors.textMuted, height: 1.4))),
+              constraints: const BoxConstraints(maxHeight: 200),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(10),
+                child: _wrap
+                    ? SelectableText(out, style: monoStyle(context, size: 11.5, color: colors.textMuted, height: 1.4))
+                    : SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: SelectableText(out, style: monoStyle(context, size: 11.5, color: colors.textMuted, height: 1.4)),
+                      ),
+              ),
             ),
-          if (message.shellExit != null && message.shellExit != 0)
-            Padding(padding: const EdgeInsets.fromLTRB(10, 0, 10, 8), child: Text('exit ${message.shellExit}', style: monoStyle(context, size: 11, color: colors.danger))),
+            Container(
+              decoration: BoxDecoration(border: Border(top: BorderSide(color: colors.border))),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Row(
+                children: [
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: _wrap ? 'Horizontal scroll' : 'Wrap lines',
+                    iconSize: 16,
+                    onPressed: () => setState(() => _wrap = !_wrap),
+                    icon: Icon(_wrap ? Icons.wrap_text_rounded : Icons.view_column_outlined, color: _wrap ? colors.primary : colors.textMuted),
+                  ),
+                  if (sid != null)
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Watch in Terminal',
+                      iconSize: 16,
+                      onPressed: () => c.openAgentTerminal(sid),
+                      icon: Icon(Icons.open_in_new_rounded, color: colors.textMuted),
+                    ),
+                  const Spacer(),
+                  if (!running)
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Fullscreen',
+                      iconSize: 17,
+                      onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FullscreenCodePage(code: '\$ ${widget.message.shellCommand ?? ''}\n$out', language: 'shell', title: 'Shell'))),
+                      icon: Icon(Icons.open_in_full_rounded, color: colors.textMuted),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          if (widget.message.shellExit != null && widget.message.shellExit != 0)
+            Padding(padding: const EdgeInsets.fromLTRB(10, 0, 10, 8), child: Text('exit ${widget.message.shellExit}', style: monoStyle(context, size: 11, color: colors.danger))),
         ],
       ),
     );

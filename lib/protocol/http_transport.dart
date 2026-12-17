@@ -616,6 +616,12 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
   }
 
   @override
+  Future<List<int>> readFsBytes(String path, {String? directory}) async {
+    final r = await _requestLoc('GET', '/api/fs/read/${_encPath(path)}', directory: directory, raw: true);
+    return r.bytes ?? utf8.encode(r.text ?? '');
+  }
+
+  @override
   Future<List<FsEntry>> findFs(String query, {String? directory, int limit = 30}) async {
     final r = await _requestLoc('GET', '/api/fs/find', directory: directory, extra: {'query': query, 'limit': '$limit'});
     return asList(asMap(r.json)['data']).map((e) => FsEntry.fromJson(asMap(e))).toList();
