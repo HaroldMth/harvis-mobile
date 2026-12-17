@@ -29,5 +29,11 @@
 - `~/HARVIS/brain/mobile_companion.py`: authenticated companion on port 18792 (pairing codes, stats, daemons/logs/stop, screenshot, remote input, media/volume/brightness). State in `~/.harvis/companion.json`.
 - `~/HARVIS/tests/test_mobile_companion.py`: 12 pytest tests passing.
 
+## Slice 5 — APK build (done)
+- `flutter build apk --debug` → `build/app/outputs/flutter-apk/app-debug.apk` (183 MB); copy at `dist/harvis-mobile-debug.apk` (gitignored).
+- `android/build.gradle.kts`: force `compileSdk = 36` for subprojects (`file_picker` compiled against 34 while `flutter_plugin_android_lifecycle` requires 36).
+- `flutter analyze` clean, 34 Flutter tests passing, 12 companion pytest tests passing.
+- No Android device attached to `adb` after the machine restart, so install/launch/UI on the phone was not verified.
+
 ## Next
-- Build debug APK, install on phone, verify launch.
+- Connect the phone (`adb devices`) and install `dist/harvis-mobile-debug.apk`.
