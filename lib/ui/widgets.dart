@@ -94,17 +94,24 @@ class Panel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final radius = BorderRadius.circular(12);
+    // Paint the background through Material, not a DecoratedBox: ListTile
+    // asserts (in debug builds) when it sits under a coloured DecoratedBox,
+    // and ink splashes must land on Material to be visible.
     final box = Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: color ?? c.surface,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: radius,
         border: border ?? Border.all(color: c.border),
       ),
       child: child,
     );
-    if (onTap == null) return box;
-    return Material(color: Colors.transparent, child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(12), child: box));
+    return Material(
+      color: color ?? c.surface,
+      borderRadius: radius,
+      clipBehavior: Clip.antiAlias,
+      child: onTap == null ? box : InkWell(onTap: onTap, child: box),
+    );
   }
 }
 
@@ -167,16 +174,24 @@ Future<T?> showAppSheet<T>(BuildContext context, {required WidgetBuilder builder
     backgroundColor: c.surface,
     showDragHandle: true,
     shape: RoundedRectangleBorder(borderRadius: const BorderRadius.vertical(top: Radius.circular(18)), side: BorderSide(color: c.border)),
-    builder: (ctx) => SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.86, maxWidth: 720),
-          child: builder(ctx),
+    builder: (ctx) {
+      // Reserve the keyboard inset once, here, and cap the sheet to the space
+      // that is actually left. Sheets must not add viewInsets again.
+      final mq = MediaQuery.of(ctx);
+      final keyboard = mq.viewInsets.bottom;
+      final available = mq.size.height - keyboard - mq.padding.top - 48;
+      final maxHeight = available < 180 ? 180.0 : (available > mq.size.height * 0.9 ? mq.size.height * 0.9 : available);
+      return Padding(
+        padding: EdgeInsets.only(bottom: keyboard),
+        child: SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxHeight, maxWidth: 720),
+            child: builder(ctx),
+          ),
         ),
-      ),
-    ),
+      );
+    },
   );
 }
 

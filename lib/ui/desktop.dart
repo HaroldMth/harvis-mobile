@@ -176,7 +176,7 @@ class _DesktopPageState extends State<DesktopPage> {
       context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + MediaQuery.of(ctx).viewInsets.bottom),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,

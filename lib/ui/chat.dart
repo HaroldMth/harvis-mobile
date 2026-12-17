@@ -1373,8 +1373,8 @@ Future<void> showQuickPromptSheet(BuildContext context) async {
   final promptCtrl = TextEditingController();
   await showAppSheet<void>(
     context,
-    builder: (ctx) => Padding(
-      padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + MediaQuery.of(ctx).viewInsets.bottom),
+    builder: (ctx) => SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1742,8 +1742,8 @@ Future<void> showChangeWorkspaceSheet(BuildContext context) async {
   final dirs = <String>{c.workspace, ...c.sessions.map((s) => s.directory).where((d) => d.isNotEmpty), ...c.profiles.map((p) => p.workspace).where((w) => w.isNotEmpty)}.toList();
   await showAppSheet<void>(
     context,
-    builder: (ctx) => Padding(
-      padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + MediaQuery.of(ctx).viewInsets.bottom),
+    builder: (ctx) => SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2055,7 +2055,7 @@ Future<void> showPlanViewer(BuildContext context, String path, String body) asyn
           ),
         ),
         Padding(
-          padding: EdgeInsets.fromLTRB(16, 8, 16, 12 + MediaQuery.of(ctx).viewInsets.bottom),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
