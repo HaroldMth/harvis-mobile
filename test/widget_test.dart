@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harvis_mobile/app.dart';
+import 'package:harvis_mobile/core/theme.dart';
 import 'package:harvis_mobile/protocol/models.dart';
 import 'package:harvis_mobile/protocol/simulator_transport.dart';
 import 'package:harvis_mobile/protocol/transport.dart';
@@ -8,6 +9,7 @@ import 'package:harvis_mobile/services/platform_services.dart';
 import 'package:harvis_mobile/state/controller.dart';
 import 'package:harvis_mobile/state/profiles.dart';
 import 'package:harvis_mobile/state/settings.dart';
+import 'package:harvis_mobile/ui/builtin_keyboard.dart';
 import 'package:harvis_mobile/ui/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -302,5 +304,114 @@ void regressionTests() {
     await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SingleChildScrollView(child: MarkdownBlock(ascii)))));
     expect(find.text('ascii'), findsOneWidget);
     expect(find.byTooltip('Wrap lines'), findsOneWidget);
+  });
+
+  testWidgets('BuiltinKeyboard types, shifts, switches pages, undoes and hides', (tester) async {
+    final ctrl = TextEditingController();
+    addTearDown(ctrl.dispose);
+    var hidden = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: HarvisTheme.build(HarvisThemeId.harvisDark),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: BuiltinKeyboard(controller: ctrl, onHide: () => hidden = true),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('h'));
+    await tester.pump();
+    await tester.tap(find.text('i'));
+    await tester.pump();
+    expect(ctrl.text, 'hi');
+
+    await tester.tap(find.byIcon(Icons.undo));
+    await tester.pump();
+    expect(ctrl.text, 'h');
+
+    await tester.tap(find.text('?123'));
+    await tester.pump();
+    await tester.tap(find.text('@'));
+    await tester.pump();
+    expect(ctrl.text, 'h@');
+
+    await tester.tap(find.byIcon(Icons.emoji_emotions_outlined));
+    await tester.pump();
+    await tester.tap(find.text('🚀'));
+    await tester.pump();
+    expect(ctrl.text, 'h@🚀');
+
+    await tester.tap(find.byIcon(Icons.keyboard_hide_outlined));
+    await tester.pump();
+    expect(hidden, isTrue);
+  });
+
+  testWidgets('ElevenLabs v3 TTS preserves [audio tags], defaults to rrIua2BxiuHg5SA4dAwK, and opens Audio Tags sheet', (tester) async {
+    expect(
+      DeviceServices.cleanForElevenLabs('**Bold** [whispers] check [this link](https://x.test) ```dart\ncode\n``` [sighs]'),
+      'Bold [whispers] check this link code block. [sighs]',
+    );
+    expect(
+      DeviceServices.stripAudioTags('[calm] Hello Harold... [whispering, fearful] look out.'),
+      'Hello Harold... look out.',
+    );
+
+    final sim = SimulatorTransport();
+    final c = await testController(sim);
+    expect(c.settings.ttsEngine, 'elevenlabs');
+    expect(c.settings.elevenLabsVoiceId, 'rrIua2BxiuHg5SA4dAwK');
+    expect(c.settings.elevenLabsModelId, 'eleven_v3');
+
+    await tester.pumpWidget(HarvisApp(controller: c));
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.tap(find.text('Settings'));
+    await tester.pump(const Duration(milliseconds: 250));
+
+    await tester.scrollUntilVisible(find.text('v3 Audio Tags'), 250, scrollable: find.byType(Scrollable).last);
+    expect(find.text('ElevenLabs API (eleven_v3)'), findsOneWidget);
+    expect(find.text('rrIua2BxiuHg5SA4dAwK'), findsWidgets);
+
+    await c.setElevenLabsApiKey('el_test_key_123');
+    await tester.pump();
+    expect(find.text('Direct API key active'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('v3 Audio Tags'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('v3 Audio Tags'));
+    await tester.pumpAndSettle();
+    expect(find.text('ElevenLabs eleven_v3 Audio Tags'), findsOneWidget);
+    expect(find.text('[excited]'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('[whispering, fearful]'), 200, scrollable: find.byType(Scrollable).last);
+    expect(find.text('[whispering, fearful]'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+    await sim.dispose();
+  });
+
+  testWidgets('MarkdownBlock hides ElevenLabs [audio tags] in UI while preserving code, links, checkboxes, and indices', (tester) async {
+    const raw = '[calm] Hey Harold, [soft chuckle] check `arr[0]` and [OpenAI](https://example.com).\n'
+        '- [x] Keep task boxes and arr[12] intact\n'
+        '```dart\nfinal msg = "[whispers] inside code";\n```';
+    final stripped = MarkdownBlock.stripAudioTagsForDisplay(raw);
+    expect(stripped, contains('Hey Harold, check `arr[0]` and [OpenAI](https://example.com).'));
+    expect(stripped, contains('- [x] Keep task boxes and arr[12] intact'));
+    expect(stripped, contains('final msg = "[whispers] inside code";'));
+    expect(stripped, isNot(contains('[calm]')));
+    expect(stripped, isNot(contains('[soft chuckle]')));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: HarvisTheme.build(HarvisThemeId.harvisDark),
+        home: const Scaffold(body: SingleChildScrollView(child: MarkdownBlock(raw))),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Hey Harold, check'), findsOneWidget);
+    expect(find.textContaining('[whispers] inside code'), findsOneWidget);
+    expect(find.textContaining('[calm]'), findsNothing);
+    expect(find.textContaining('[soft chuckle]'), findsNothing);
   });
 }

@@ -45,3 +45,10 @@
 - `lib/protocol/http_transport.dart`: PTY WebSocket sends `Origin` with scheme, host and port; refused upgrades fall back to a single-use ticket; PTY resize/delete carry the location directory; files, VCS and PTY requests retry against the desktop default location and strip trailing slashes. Fixes starting a terminal and listing files when a location or path is unusual.
 - `lib/ui/files.dart`: lists retry once after 600 ms (desktop booting the location).
 - 3 new widget tests (37 tests total), `flutter analyze` clean; live PTY WebSocket verified against the desktop server.
+
+## Slice 7 — Desktop media notification (done)
+- `lib/services/media_notification.dart`: ongoing silent notification (`harvis_desktop_media` channel) with the desktop player title/status/volume and Previous, Play/Pause and Next buttons. Button actions work in the foreground (controller callback) and in the background (top-level entry point reads the saved desktop profile and calls the companion).
+- `lib/state/controller.dart`: polls companion media every 5 s while the setting is on and a companion is paired, updates only when the media changes, cancels when turned off or unpaired.
+- `lib/state/settings.dart` + `lib/ui/settings.dart`: new "Desktop media controls" switch under Notifications & voice (off by default; asks for notification permission when turned on).
+- `lib/services/platform_services.dart`: notification channel, action wiring, show/cancel media notification (no-op in tests).
+- `flutter analyze` no errors/warnings, 45 Flutter tests pass. Not tested on the phone.

@@ -349,7 +349,95 @@ class MarkdownBlock extends StatelessWidget {
 
   static final _boxChars = RegExp(r'[┌┐└┘├┤┬┴┼─│╔╗╚╝╠╣╦╩╬═║█▓▒░▄▀■▲▼◄►]');
   static final _asciiArtLine = RegExp(r'^\s*(?:[+|/\\][-=+*|/\\\s]{3,}|.*-->.*|.*<--.*|\s{2,}[-=]{4,})\s*$');
+  static final _audioTagPattern = RegExp(
+    r"(?<![A-Za-z0-9_])\[(?=[A-Za-z][^\]\n]*[a-z])[A-Za-z][A-Za-z0-9\s,\-'’/]{1,62}\](?!\s*\(|\[|:)",
+  );
   static final Map<String, List<({bool code, String lang, String text})>> _splitCache = {};
+
+  /// Strips ElevenLabs v3 `[audio tag]` directions from prose outside code spans,
+  /// preserving Markdown links, checkboxes, numeric indices, and code blocks.
+  static String stripAudioTagsForDisplay(String input) {
+    if (!input.contains('[')) return input;
+    final parts = splitFences(input);
+    final out = StringBuffer();
+    for (var i = 0; i < parts.length; i++) {
+      final p = parts[i];
+      if (i > 0) out.write('\n');
+      if (p.code) {
+        if (p.lang == 'ascii') {
+          out.write(p.text);
+        } else {
+          out.write('```${p.lang}\n${p.text}\n```');
+        }
+      } else {
+        out.write(_stripTagsInMarkdownProse(p.text));
+      }
+    }
+    return out.toString().trim();
+  }
+
+  static String _stripTagsInMarkdownProse(String segment) {
+    if (!segment.contains('[')) return segment;
+    // Mask inline backtick code spans so spacing before/after `code` stays intact.
+    final preserved = <String>[];
+    final buf = StringBuffer();
+    var idx = 0;
+    while (idx < segment.length) {
+      final tick = segment.indexOf('`', idx);
+      if (tick < 0) {
+        buf.write(segment.substring(idx));
+        break;
+      }
+      if (tick > idx) {
+        buf.write(segment.substring(idx, tick));
+      }
+      var len = 1;
+      while (tick + len < segment.length && segment[tick + len] == '`') {
+        len++;
+      }
+      final closer = segment.indexOf('`' * len, tick + len);
+      if (closer < 0) {
+        buf.write(segment.substring(tick));
+        break;
+      }
+      final token = '\uE000CODE${preserved.length}\uE001';
+      preserved.add(segment.substring(tick, closer + len));
+      buf.write(token);
+      idx = closer + len;
+    }
+    var out = _stripTagsPlain(buf.toString());
+    for (var i = 0; i < preserved.length; i++) {
+      out = out.replaceFirst('\uE000CODE$i\uE001', preserved[i]);
+    }
+    return out;
+  }
+
+  static String _stripTagsPlain(String text) {
+    if (!text.contains('[')) return text;
+    final lines = text.split('\n');
+    var changed = false;
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (!line.contains('[')) continue;
+      final lead = line.length - line.trimLeft().length;
+      final prefix = line.substring(0, lead);
+      var lineRemoved = false;
+      final stripped = line.substring(lead).replaceAllMapped(_audioTagPattern, (_) {
+        lineRemoved = true;
+        return '';
+      });
+      if (!lineRemoved) continue;
+      changed = true;
+      final rest = stripped
+          .trimLeft()
+          .replaceAll(RegExp(r' {2,}'), ' ')
+          .replaceAllMapped(RegExp(r' ([.,!?;:])'), (m) => m.group(1)!)
+          .trimRight();
+      lines[i] = rest.isEmpty ? '' : '$prefix$rest';
+    }
+    if (!changed) return text;
+    return lines.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n');
+  }
 
   static List<({bool code, String lang, String text})> splitFences(String input) {
     final cached = _splitCache[input];
@@ -459,7 +547,7 @@ class MarkdownBlock extends StatelessWidget {
     final parts = splitFences(data);
     if (parts.every((p) => !p.code)) {
       return MarkdownBody(
-        data: data,
+        data: _stripTagsInMarkdownProse(data),
         selectable: selectable,
         styleSheet: sheet,
         onTapLink: (text, href, title) {
@@ -475,7 +563,7 @@ class MarkdownBlock extends StatelessWidget {
             CodeBlockView(p.text, language: p.lang)
           else
             MarkdownBody(
-              data: p.text,
+              data: _stripTagsInMarkdownProse(p.text),
               selectable: selectable,
               styleSheet: sheet,
               onTapLink: (text, href, title) {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/theme.dart';
@@ -210,6 +212,28 @@ class _SettingsPageState extends State<SettingsPage> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               dense: true,
+              title: const Text('Desktop media controls', style: TextStyle(fontSize: 13.5)),
+              subtitle: Text(
+                c.hasCompanion
+                    ? 'Show a notification with play, pause, next and previous for the desktop player'
+                    : 'Pair a Desktop Companion first, then turn this on',
+                style: TextStyle(fontSize: 12, color: colors.textMuted),
+              ),
+              value: s.mediaNotification,
+              onChanged: (v) async {
+                if (v) {
+                  final granted = await c.services.requestNotifications();
+                  if (!granted && mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Notification permission was not granted'), behavior: SnackBarBehavior.floating));
+                    return;
+                  }
+                }
+                s.setMediaNotification(v);
+              },
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
               title: const Text('Quiet hours', style: TextStyle(fontSize: 13.5)),
               subtitle: Text('Mute notifications from ${_fmtMin(s.quietStartMin)} to ${_fmtMin(s.quietEndMin)}', style: TextStyle(fontSize: 12, color: colors.textMuted)),
               value: s.quietHours,
@@ -234,22 +258,81 @@ class _SettingsPageState extends State<SettingsPage> {
               value: s.autoPlayTts,
               onChanged: s.setAutoPlayTts,
             ),
+            const Divider(height: 8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text('Voice engine', style: TextStyle(fontSize: 13.5)),
+              subtitle: Text(
+                s.ttsEngine == 'elevenlabs'
+                    ? 'ElevenLabs eleven_v3 (supports [audio tags], falls back to Android TTS)'
+                    : 'Android system TTS',
+                style: TextStyle(fontSize: 12, color: colors.textMuted, height: 1.3),
+              ),
+              trailing: SegmentedButton<String>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                segments: const [
+                  ButtonSegment(value: 'elevenlabs', label: Text('Eleven v3', style: TextStyle(fontSize: 11.5))),
+                  ButtonSegment(value: 'android', label: Text('Android', style: TextStyle(fontSize: 11.5))),
+                ],
+                selected: {s.ttsEngine},
+                onSelectionChanged: (v) => s.setTtsEngine(v.first),
+              ),
+            ),
+            if (s.ttsEngine == 'elevenlabs') _ElevenLabsConfigCard(controller: c),
             Row(
               children: [
-                Expanded(child: TextButton.icon(onPressed: () => c.services.speak('HARVIS text to speech is ready.'), icon: const Icon(Icons.volume_up_rounded, size: 16), label: const Text('Test voice'))),
-                Expanded(child: TextButton.icon(onPressed: () => c.services.stopSpeaking(), icon: const Icon(Icons.stop_rounded, size: 16), label: const Text('Stop speaking'))),
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      final strictEleven = c.settings.ttsEngine == 'elevenlabs';
+                      final ok = await c.speakText(
+                        strictEleven
+                            ? '[calm] HARVIS ElevenLabs v3 voice is ready.'
+                            : 'HARVIS voice output is ready.',
+                        allowFallback: !strictEleven,
+                      );
+                      if (!ok && context.mounted) {
+                        final err = c.services.lastTtsError ?? 'ElevenLabs TTS failed.';
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(err), behavior: SnackBarBehavior.floating),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.volume_up_rounded, size: 16),
+                    label: const Text('Test voice'),
+                  ),
+                ),
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: () => c.services.stopSpeaking(),
+                    icon: const Icon(Icons.stop_rounded, size: 16),
+                    label: const Text('Stop speaking'),
+                  ),
+                ),
               ],
             ),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: () async {
-                  await c.services.requestNotifications();
-                  c.notifyUser('HARVIS notification test', 'Android notifications are enabled and active.');
-                },
-                icon: const Icon(Icons.notifications_active_outlined, size: 16),
-                label: const Text('Send test notification'),
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: () => _openAudioTagsSheet(context, c),
+                    icon: const Icon(Icons.graphic_eq_rounded, size: 16),
+                    label: const Text('v3 Audio Tags'),
+                  ),
+                ),
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      await c.services.requestNotifications();
+                      c.notifyUser('HARVIS notification test', 'Android notifications are enabled and active.');
+                    },
+                    icon: const Icon(Icons.notifications_active_outlined, size: 16),
+                    label: const Text('Test notif'),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -661,6 +744,383 @@ class _StatsPanel extends StatelessWidget {
         ),
         const SizedBox(height: 3),
         Text(value, style: monoStyle(context, size: 15, weight: FontWeight.w700)),
+      ],
+    );
+  }
+}
+
+class _ElevenLabsConfigCard extends StatefulWidget {
+  final HarvController controller;
+  const _ElevenLabsConfigCard({required this.controller});
+  @override
+  State<_ElevenLabsConfigCard> createState() => _ElevenLabsConfigCardState();
+}
+
+class _ElevenLabsConfigCardState extends State<_ElevenLabsConfigCard> {
+  late final TextEditingController _apiKey = TextEditingController(text: widget.controller.services.elevenLabsApiKey);
+  late final TextEditingController _voiceId = TextEditingController(text: widget.controller.settings.elevenLabsVoiceId);
+  bool _obscure = true;
+  bool _importing = false;
+  Timer? _keySaveTimer;
+  Timer? _voiceSaveTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_syncFromController);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ElevenLabsConfigCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_syncFromController);
+      widget.controller.addListener(_syncFromController);
+    }
+  }
+
+  void _syncFromController() {
+    if (!mounted) return;
+    final storedKey = widget.controller.services.elevenLabsApiKey;
+    if (_keySaveTimer == null && storedKey.isNotEmpty && _apiKey.text.trim().isEmpty) {
+      _apiKey.text = storedKey;
+    }
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_syncFromController);
+    _keySaveTimer?.cancel();
+    _voiceSaveTimer?.cancel();
+    _apiKey.dispose();
+    _voiceId.dispose();
+    super.dispose();
+  }
+
+  void _scheduleSaveKey(String v) {
+    _keySaveTimer?.cancel();
+    _keySaveTimer = Timer(const Duration(milliseconds: 350), () {
+      _keySaveTimer = null;
+      widget.controller.setElevenLabsApiKey(v);
+    });
+  }
+
+  void _scheduleSaveVoice(String v) {
+    _voiceSaveTimer?.cancel();
+    _voiceSaveTimer = Timer(const Duration(milliseconds: 350), () {
+      _voiceSaveTimer = null;
+      widget.controller.settings.setElevenLabsVoiceId(v);
+    });
+  }
+
+  Future<void> _saveKeyNow({bool toast = false}) async {
+    _keySaveTimer?.cancel();
+    _keySaveTimer = null;
+    await widget.controller.setElevenLabsApiKey(_apiKey.text);
+    if (toast && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _apiKey.text.trim().isEmpty ? 'Cleared ElevenLabs API key' : 'Saved ElevenLabs API key',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Future<void> _importFromTokens() async {
+    setState(() => _importing = true);
+    final res = await widget.controller.importElevenLabsKeyFromDesktop();
+    if (!mounted) return;
+    setState(() => _importing = false);
+    if (res.ok && widget.controller.services.elevenLabsApiKey.isNotEmpty) {
+      _apiKey.text = widget.controller.services.elevenLabsApiKey;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(res.message), behavior: SnackBarBehavior.floating),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final colors = context.colors;
+    final hasUiKey = c.services.elevenLabsApiKey.isNotEmpty;
+    final hasDesktopKey = c.companionElevenLabsConfigured;
+    final statusLabel = hasUiKey
+        ? 'Direct API key active'
+        : (hasDesktopKey ? 'Companion key active' : 'Key needed (no Companion req.)');
+    final statusColor = (hasUiKey || hasDesktopKey) ? colors.success : colors.warning;
+
+    return Container(
+      margin: const EdgeInsets.only(top: 6, bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: colors.surfaceRaised,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.record_voice_over_outlined, size: 17, color: colors.primary),
+              const SizedBox(width: 8),
+              Expanded(child: Text('ElevenLabs API (eleven_v3)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: colors.text))),
+              Pill(label: statusLabel, color: statusColor),
+            ],
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _apiKey,
+            obscureText: _obscure,
+            style: monoStyle(context, size: 12),
+            decoration: InputDecoration(
+              labelText: 'ELEVENLABS_API_KEY',
+              hintText: 'Paste key (auto-saves) or import ~/.tokens',
+              isDense: true,
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: _obscure ? 'Show key' : 'Hide key',
+                    icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 18),
+                    onPressed: () => setState(() => _obscure = !_obscure),
+                  ),
+                  IconButton(
+                    tooltip: 'Save API key',
+                    icon: Icon(Icons.check_rounded, size: 18, color: colors.primary),
+                    onPressed: () => _saveKeyNow(toast: true),
+                  ),
+                ],
+              ),
+            ),
+            onChanged: _scheduleSaveKey,
+            onSubmitted: (_) => _saveKeyNow(toast: true),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _voiceId,
+            style: monoStyle(context, size: 12),
+            decoration: InputDecoration(
+              labelText: 'Voice ID',
+              hintText: 'rrIua2BxiuHg5SA4dAwK',
+              isDense: true,
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Reset to default voice',
+                    icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                    onPressed: () {
+                      const def = 'rrIua2BxiuHg5SA4dAwK';
+                      _voiceSaveTimer?.cancel();
+                      _voiceId.text = def;
+                      c.settings.setElevenLabsVoiceId(def);
+                    },
+                  ),
+                  IconButton(
+                    tooltip: 'Apply Voice ID',
+                    icon: Icon(Icons.check_rounded, size: 18, color: colors.primary),
+                    onPressed: () {
+                      _voiceSaveTimer?.cancel();
+                      c.settings.setElevenLabsVoiceId(_voiceId.text);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Voice ID set to ${c.settings.elevenLabsVoiceId}'), behavior: SnackBarBehavior.floating),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+            onChanged: _scheduleSaveVoice,
+            onSubmitted: (v) {
+              _voiceSaveTimer?.cancel();
+              c.settings.setElevenLabsVoiceId(v);
+            },
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _importing ? null : _importFromTokens,
+                  icon: _importing
+                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.download_rounded, size: 16),
+                  label: Text(_importing ? 'Importing…' : 'Import ~/.tokens'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                onPressed: () => _saveKeyNow(toast: true),
+                icon: const Icon(Icons.save_outlined, size: 16),
+                label: const Text('Save key'),
+              ),
+            ],
+          ),
+          if (c.lastTtsImportStatus != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              c.lastTtsImportStatus!,
+              style: monoStyle(context, size: 11, color: hasUiKey ? colors.success : colors.textMuted),
+            ),
+          ],
+          if (c.services.lastTtsError != null) ...[
+            const SizedBox(height: 6),
+            Text('TTS error: ${c.services.lastTtsError}', style: monoStyle(context, size: 11, color: colors.danger)),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+void _openAudioTagsSheet(BuildContext context, HarvController c) {
+  showAppSheet<void>(
+    context,
+    builder: (_) => _AudioTagsSheet(controller: c),
+  );
+}
+
+class _AudioTagsSheet extends StatefulWidget {
+  final HarvController controller;
+  const _AudioTagsSheet({required this.controller});
+  @override
+  State<_AudioTagsSheet> createState() => _AudioTagsSheetState();
+}
+
+class _AudioTagsSheetState extends State<_AudioTagsSheet> {
+  final TextEditingController _sample = TextEditingController(
+    text: '[calm] Hey Harold... [curious] want me to test another Eleven v3 delivery tag?',
+  );
+
+  static const _groups = <String, List<String>>{
+    '1. Emotions & Mood': [
+      '[excited]', '[happy]', '[playful]', '[amazed]', '[proud]', '[awe]',
+      '[calm]', '[peaceful]', '[thoughtful]', '[reflective]', '[curious]', '[wistful]', '[resigned]',
+      '[nervous]', '[anxious]', '[worried]', '[scared]', '[stressed]', '[frustrated]', '[upset]', '[mad]', '[sorrowful]', '[tired]',
+      '[sarcastic]', '[sarcastic tone]', '[sarcastically]', '[deadpan]', '[matter-of-fact]', '[dramatic tone]',
+    ],
+    '2. Non-Verbal Sounds & Reactions': [
+      '[laughs]', '[giggle]', '[soft chuckle]', '[sigh]', '[sighs]', '[gasps]', '[gasp]',
+      '[breathes]', '[gulps]', '[stammers]', '[hesitates]', '[sniff]', '[sobbing]', '[cries]', '[groans]',
+    ],
+    '3. Volume & Vocal Delivery': [
+      '[whispers]', '[whispering]', '[softly]', '[quietly]', '[understated]',
+      '[loudly]', '[shouts]', '[shouting]', '[booming]',
+    ],
+    '4. Pacing, Rhythm & Emphasis': [
+      '[pause]', '[pauses]', '[continues after a beat]', '[rushed]', '[rapid-fire]',
+      '[slows down]', '[slowly]', '[deliberate]', '[drawn out]', '[emphasized]', '[stress on next word]',
+    ],
+    '5. Custom & Combined Cues': [
+      '[whispering, fearful]', '[soft, breathless tone]', '[low, gravelly voice]',
+    ],
+  };
+
+  @override
+  void dispose() {
+    _sample.dispose();
+    super.dispose();
+  }
+
+  void _insertTag(String tag) {
+    final cur = _sample.text;
+    final sel = _sample.selection;
+    final start = sel.isValid ? sel.start : cur.length;
+    final end = sel.isValid ? sel.end : cur.length;
+    final prefix = start > 0 && cur[start - 1] != ' ' ? ' ' : '';
+    final inserted = '$prefix$tag ';
+    final next = cur.replaceRange(start, end, inserted);
+    _sample.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: start + inserted.length));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final colors = context.colors;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SheetHeader(
+          'ElevenLabs eleven_v3 Audio Tags',
+          subtitle: 'Any natural-language [cue] stays active until the next tag. Tap a tag to insert & audition.',
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _sample,
+                  minLines: 1,
+                  maxLines: 3,
+                  style: monoStyle(context, size: 12),
+                  decoration: const InputDecoration(hintText: '[calm] Type text with [tags]…', isDense: true),
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton.filled(
+                tooltip: 'Speak sample',
+                onPressed: () async {
+                  final strictEleven = c.settings.ttsEngine == 'elevenlabs';
+                  final ok = await c.speakText(_sample.text, allowFallback: !strictEleven);
+                  if (!ok && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(c.services.lastTtsError ?? 'ElevenLabs TTS failed.'),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.play_arrow_rounded),
+              ),
+              IconButton(
+                tooltip: 'Stop',
+                onPressed: () => c.services.stopSpeaking(),
+                icon: const Icon(Icons.stop_rounded),
+              ),
+            ],
+          ),
+        ),
+        Flexible(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            children: [
+              for (final entry in _groups.entries) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 10, bottom: 6),
+                  child: Text(entry.key, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: colors.text)),
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final tag in entry.value)
+                      ActionChip(
+                        label: Text(tag, style: monoStyle(context, size: 11.5, color: colors.primary)),
+                        onPressed: () {
+                          _insertTag(tag);
+                          copyWithToast(context, tag, label: 'Inserted & copied $tag');
+                        },
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 12),
+              Text(
+                'Tips: Use ... for hesitation, — for sharp breaks, ALL CAPS for vocal stress. Traditional SSML <break> tags are not used in eleven_v3.',
+                style: TextStyle(fontSize: 11.5, color: colors.textMuted, height: 1.4),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }

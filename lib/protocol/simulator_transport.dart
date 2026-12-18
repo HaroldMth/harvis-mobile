@@ -839,10 +839,22 @@ class SimulatorTransport implements OpenCodeTransport {
     return 'sim: executed "$cmd"\r\n';
   }
 
+  final Map<String, Map<String, Object?>> instructionEntries = {};
+
   @override
   Future<List<VoiceModelInfo>> listVoiceModels() async => const [
         VoiceModelInfo(model: 'gpt-realtime-2.1', name: 'GPT-Realtime-2.1', engine: 'openai-realtime', provider: 'openai', transports: ['webrtc', 'websocket'], available: false),
       ];
+
+  @override
+  Future<void> setSessionInstruction(String sessionID, {required String key, required Object? value}) async {
+    (instructionEntries[sessionID] ??= {})[key] = value;
+  }
+
+  @override
+  Future<void> removeSessionInstruction(String sessionID, {required String key}) async {
+    instructionEntries[sessionID]?.remove(key);
+  }
 
   // ── Scripted run engine ────────────────────────────────────────────────
   void _later(String sid, int token, Duration delay, void Function() fn) {

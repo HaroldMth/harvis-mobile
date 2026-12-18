@@ -1,18 +1,42 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
+
+import '../protocol/companion.dart';
+import 'media_notification.dart';
 
 /// Platform capabilities used by the controller and UI. Kept behind an
 /// interface so widget tests run without plugins.
 abstract class PlatformServices {
   ValueListenable<bool> get isSpeaking;
+  String get elevenLabsApiKey;
+  String? get lastTtsError;
+
   Future<void> init();
+  Future<void> setElevenLabsApiKey(String key);
+  void configureTts({
+    HarvCompanionClient? companion,
+    required bool useElevenLabs,
+    required String voiceId,
+    required String modelId,
+  });
+
   Future<void> notify(int id, String title, String body);
-  Future<void> speak(String text);
+  void configureMediaNotification({required Future<void> Function(String action) onAction});
+  Future<void> showMediaNotification({required CompanionMedia media, required String profileId});
+  Future<void> cancelMediaNotification();
+  Future<bool> speak(String text, {bool allowFallback = true});
   Future<void> stopSpeaking();
   Future<void> haptic();
   Future<void> shareText(String text, {String? subject});
@@ -30,14 +54,33 @@ abstract class PlatformServices {
 }
 
 class DeviceServices implements PlatformServices {
+  static const _kElevenKey = 'harvis.elevenlabs.apiKey';
   final FlutterLocalNotificationsPlugin _notifications = FlutterLocalNotificationsPlugin();
   final FlutterTts _tts = FlutterTts();
+  final AudioPlayer _elevenPlayer = AudioPlayer();
+  final FlutterSecureStorage _secure = const FlutterSecureStorage();
   final stt.SpeechToText _speech = stt.SpeechToText();
   final ValueNotifier<bool> _speaking = ValueNotifier<bool>(false);
+
   bool _notificationsReady = false;
   bool _speechInitialized = false;
+  Future<void> Function(String action)? _mediaActionHandler;
   void Function(String)? _statusCb;
   void Function(String)? _errorCb;
+
+  HarvCompanionClient? _companion;
+  bool _useElevenLabs = true;
+  String _voiceId = 'rrIua2BxiuHg5SA4dAwK';
+  String _modelId = 'eleven_v3';
+  String _elevenLabsApiKey = '';
+  String? _lastTtsError;
+  int _speakSeq = 0;
+
+  @override
+  String get elevenLabsApiKey => _elevenLabsApiKey;
+
+  @override
+  String? get lastTtsError => _lastTtsError;
 
   static const AndroidNotificationChannel _channel = AndroidNotificationChannel(
     'harvis_events',
@@ -52,10 +95,21 @@ class DeviceServices implements PlatformServices {
   @override
   Future<void> init() async {
     try {
+      _elevenLabsApiKey = (await _secure.read(key: _kElevenKey))?.trim() ?? '';
+    } catch (_) {}
+    try {
       const android = AndroidInitializationSettings('@mipmap/ic_launcher');
-      await _notifications.initialize(const InitializationSettings(android: android));
+      await _notifications.initialize(
+        const InitializationSettings(android: android),
+        onDidReceiveNotificationResponse: (r) {
+          final action = mediaActionOf(r.actionId);
+          if (action != null) _mediaActionHandler?.call(action);
+        },
+        onDidReceiveBackgroundNotificationResponse: harvisMediaNotificationAction,
+      );
       final androidImpl = _notifications.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
       await androidImpl?.createNotificationChannel(_channel);
+      await androidImpl?.createNotificationChannel(kMediaChannel);
       _notificationsReady = true;
     } catch (_) {
       _notificationsReady = false;
@@ -68,6 +122,42 @@ class DeviceServices implements PlatformServices {
       _tts.setCancelHandler(() => _speaking.value = false);
       _tts.setErrorHandler((_) => _speaking.value = false);
     } catch (_) {}
+    try {
+      _elevenPlayer.onPlayerComplete.listen((_) {
+        _speaking.value = false;
+      });
+      _elevenPlayer.onPlayerStateChanged.listen((state) {
+        if (state == PlayerState.completed || state == PlayerState.stopped) {
+          _speaking.value = false;
+        }
+      });
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> setElevenLabsApiKey(String key) async {
+    final trimmed = key.trim();
+    _elevenLabsApiKey = trimmed;
+    try {
+      if (trimmed.isEmpty) {
+        await _secure.delete(key: _kElevenKey);
+      } else {
+        await _secure.write(key: _kElevenKey, value: trimmed);
+      }
+    } catch (_) {}
+  }
+
+  @override
+  void configureTts({
+    HarvCompanionClient? companion,
+    required bool useElevenLabs,
+    required String voiceId,
+    required String modelId,
+  }) {
+    _companion = companion;
+    _useElevenLabs = useElevenLabs;
+    _voiceId = voiceId.trim().isEmpty ? 'rrIua2BxiuHg5SA4dAwK' : voiceId.trim();
+    _modelId = modelId.trim().isEmpty ? 'eleven_v3' : modelId.trim();
   }
 
   @override
@@ -92,21 +182,192 @@ class DeviceServices implements PlatformServices {
   }
 
   @override
-  Future<void> speak(String text) async {
+  void configureMediaNotification({required Future<void> Function(String action) onAction}) {
+    _mediaActionHandler = onAction;
+  }
+
+  @override
+  Future<void> showMediaNotification({required CompanionMedia media, required String profileId}) async {
+    if (!_notificationsReady) return;
     try {
-      await _tts.stop();
-      _speaking.value = true;
-      var clean = text.replaceAll(RegExp(r'```[\s\S]*?```'), ' code block. ').replaceAll(RegExp(r'[*_`#>|]+'), '');
-      if (clean.length > 3800) clean = clean.substring(0, 3800);
-      final res = await _tts.speak(clean);
-      if (res != 1) _speaking.value = false;
+      final androidImpl = _notifications.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      final granted = await androidImpl?.areNotificationsEnabled() ?? true;
+      if (!granted) {
+        final status = await Permission.notification.status;
+        if (!status.isGranted) return;
+      }
+      await _notifications.show(
+        kMediaNotificationId,
+        mediaNotificationTitle(media),
+        mediaNotificationBody(media),
+        NotificationDetails(android: mediaNotificationDetails(media)),
+        payload: profileId,
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> cancelMediaNotification() async {
+    if (!_notificationsReady) return;
+    try {
+      await _notifications.cancel(kMediaNotificationId);
+    } catch (_) {}
+  }
+
+  /// Strips Markdown formatting while preserving Eleven v3 `[audio tags]`.
+  static String cleanForElevenLabs(String raw) {
+    var s = raw
+        .replaceAll(RegExp(r'```[\s\S]*?```'), ' code block. ')
+        .replaceAllMapped(RegExp(r'\[([^\]]+)\]\([^)]+\)'), (m) => m.group(1) ?? '')
+        .replaceAll(RegExp(r'[*_`#>|]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (s.length > 2400) s = s.substring(0, 2400);
+    return s;
+  }
+
+  /// Removes `[square bracket]` v3 cues before sending to Android's native TTS.
+  static String stripAudioTags(String text) =>
+      text.replaceAll(RegExp(r'\[[^\]]{1,64}\]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+  /// Extracts `ELEVENLABS_API_KEY` from shell token files such as `~/.tokens`.
+  static String parseElevenLabsKeyFromTokens(String content) {
+    final decl = RegExp(r'^(?:export\s+)?ELEVENLABS_API_KEY\s*=\s*(.+)$');
+    for (final rawLine in LineSplitter.split(content)) {
+      final line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('#')) continue;
+      final m = decl.firstMatch(line);
+      if (m == null) continue;
+      final rhs = m.group(1)!.trim();
+      if (rhs.isEmpty) continue;
+      final first = rhs[0];
+      if (first == '"' || first == "'") {
+        final close = rhs.indexOf(first, 1);
+        final inner = close > 0 ? rhs.substring(1, close) : rhs.substring(1);
+        return inner.trim();
+      }
+      final hash = rhs.indexOf(' #');
+      final val = (hash >= 0 ? rhs.substring(0, hash) : rhs).trim();
+      if (val.isNotEmpty) return val;
+    }
+    return '';
+  }
+
+  Future<Uint8List?> _fetchDirectElevenLabs(String text) async {
+    final key = _elevenLabsApiKey.trim();
+    if (key.isEmpty) return null;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final voice = Uri.encodeComponent(_voiceId);
+      final uri = Uri.parse('https://api.elevenlabs.io/v1/text-to-speech/$voice?output_format=mp3_44100_128');
+      final req = await client.postUrl(uri);
+      req.headers.set('xi-api-key', key);
+      req.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+      req.headers.set(HttpHeaders.acceptHeader, 'audio/mpeg');
+      final payload = utf8.encode(jsonEncode({
+        'text': text,
+        'model_id': _modelId,
+        'voice_settings': {'stability': 0.5, 'similarity_boost': 0.75},
+      }));
+      req.contentLength = payload.length;
+      req.add(payload);
+      final resp = await req.close().timeout(const Duration(seconds: 30));
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in resp) {
+        builder.add(chunk);
+      }
+      final bytes = builder.takeBytes();
+      if (resp.statusCode >= 200 && resp.statusCode < 300 && bytes.isNotEmpty) {
+        return bytes;
+      }
+      final msg = utf8.decode(bytes, allowMalformed: true);
+      _lastTtsError = 'ElevenLabs HTTP ${resp.statusCode}: ${msg.length > 140 ? msg.substring(0, 140) : msg}';
+      return null;
+    } catch (e) {
+      _lastTtsError = 'ElevenLabs request failed: $e';
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  @override
+  Future<bool> speak(String text, {bool allowFallback = true}) async {
+    final seq = ++_speakSeq;
+    _lastTtsError = null;
+    final clean = cleanForElevenLabs(text);
+    if (clean.isEmpty) return false;
+
+    await stopSpeaking();
+    _speakSeq = seq;
+    _speaking.value = true;
+
+    if (_useElevenLabs) {
+      Uint8List? audioBytes;
+      if (_elevenLabsApiKey.isNotEmpty) {
+        audioBytes = await _fetchDirectElevenLabs(clean);
+      }
+      if (audioBytes == null && _companion != null) {
+        try {
+          audioBytes = await _companion!.synthesizeSpeech(
+            clean,
+            voiceId: _voiceId,
+            modelId: _modelId,
+          );
+        } catch (e) {
+          _lastTtsError = '$e';
+        }
+      }
+      if (audioBytes == null && _lastTtsError == null && _elevenLabsApiKey.isEmpty && _companion == null) {
+        _lastTtsError = 'No ElevenLabs API key configured (add in Settings or import from ~/.tokens).';
+      }
+      if (seq != _speakSeq) return false;
+      if (audioBytes != null && audioBytes.isNotEmpty) {
+        try {
+          final dir = await getTemporaryDirectory();
+          final file = File('${dir.path}/harvis_eleven_tts.mp3');
+          await file.writeAsBytes(audioBytes, flush: true);
+          if (seq != _speakSeq) return false;
+          await _elevenPlayer.play(DeviceFileSource(file.path));
+          return true;
+        } catch (e) {
+          _lastTtsError = 'Audio playback failed: $e';
+        }
+      }
+      if (!allowFallback) {
+        _lastTtsError ??= 'ElevenLabs TTS failed.';
+        _speaking.value = false;
+        return false;
+      }
+    }
+
+    if (seq != _speakSeq) return false;
+    final fallbackText = stripAudioTags(clean);
+    if (fallbackText.isEmpty) {
+      _speaking.value = false;
+      return false;
+    }
+    try {
+      var trimmed = fallbackText;
+      if (trimmed.length > 3800) trimmed = trimmed.substring(0, 3800);
+      final res = await _tts.speak(trimmed);
+      if (res != 1) {
+        _speaking.value = false;
+        return false;
+      }
+      return true;
     } catch (_) {
       _speaking.value = false;
+      return false;
     }
   }
 
   @override
   Future<void> stopSpeaking() async {
+    _speakSeq++;
+    try {
+      await _elevenPlayer.stop();
+    } catch (_) {}
     try {
       await _tts.stop();
     } catch (_) {}
@@ -221,19 +482,73 @@ class NoopServices implements PlatformServices {
   final List<String> spoken = [];
   final List<String> shared = [];
   final List<String> notifications = [];
+  String? testsMediaNotification;
   final ValueNotifier<bool> _speaking = ValueNotifier<bool>(false);
+  String _elevenApiKey = '';
+  bool useElevenLabs = true;
+  String voiceId = 'rrIua2BxiuHg5SA4dAwK';
+  String modelId = 'eleven_v3';
+  String? simulatedTtsError;
+  bool simulateElevenFailure = false;
 
   @override
   ValueListenable<bool> get isSpeaking => _speaking;
 
   @override
+  String get elevenLabsApiKey => _elevenApiKey;
+
+  @override
+  String? get lastTtsError => simulatedTtsError;
+
+  @override
   Future<void> init() async {}
+
+  @override
+  Future<void> setElevenLabsApiKey(String key) async {
+    _elevenApiKey = key.trim();
+  }
+
+  @override
+  void configureTts({
+    HarvCompanionClient? companion,
+    required bool useElevenLabs,
+    required String voiceId,
+    required String modelId,
+  }) {
+    this.useElevenLabs = useElevenLabs;
+    this.voiceId = voiceId;
+    this.modelId = modelId;
+  }
+
   @override
   Future<void> notify(int id, String title, String body) async => notifications.add('$title|$body');
+
   @override
-  Future<void> speak(String text) async {
+  void configureMediaNotification({required Future<void> Function(String action) onAction}) {}
+
+  @override
+  Future<void> showMediaNotification({required CompanionMedia media, required String profileId}) async {
+    testsMediaNotification = '$profileId|${mediaNotificationTitle(media)}|${mediaNotificationBody(media)}';
+  }
+
+  @override
+  Future<void> cancelMediaNotification() async {
+    testsMediaNotification = null;
+  }
+
+  @override
+  Future<bool> speak(String text, {bool allowFallback = true}) async {
+    if (useElevenLabs && simulateElevenFailure && _elevenApiKey.isEmpty) {
+      simulatedTtsError ??= 'No ElevenLabs API key configured (add in Settings or import from ~/.tokens).';
+      if (!allowFallback) {
+        _speaking.value = false;
+        return false;
+      }
+    }
+    simulatedTtsError = null;
     spoken.add(text);
     _speaking.value = true;
+    return true;
   }
 
   @override

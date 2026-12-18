@@ -232,4 +232,25 @@ class HarvCompanionClient {
     );
     return '${r['text'] ?? ''}';
   }
+
+  Future<Map<String, dynamic>> ttsStatus() async => _json('GET', '/companion/tts/status');
+
+  Future<Uint8List> synthesizeSpeech(
+    String text, {
+    String voiceId = 'rrIua2BxiuHg5SA4dAwK',
+    String modelId = 'eleven_v3',
+  }) async {
+    final r = await _json(
+      'POST',
+      '/companion/tts',
+      body: {
+        'text': text,
+        'voice_id': voiceId,
+        'model_id': modelId,
+      },
+    );
+    final raw = '${r['audio'] ?? ''}';
+    if (raw.isEmpty) return Uint8List(0);
+    return Uint8List.fromList(base64Decode(raw));
+  }
 }
