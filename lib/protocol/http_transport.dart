@@ -113,7 +113,7 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
       return await _request(method, path, query: _loc(directory, extra), body: body, headers: headers, raw: raw);
     } on TransportException catch (e) {
       final dir = directory?.trim() ?? '';
-      if (dir.isEmpty || e.isNetwork || e.isUnauthorized) rethrow;
+      if (method != 'GET' || dir.isEmpty || e.isNetwork || e.isUnauthorized) rethrow;
       return _request(method, path, query: extra, body: body, headers: headers, raw: raw);
     }
   }
@@ -146,7 +146,7 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
         req.contentLength = bytes.length;
         req.add(bytes);
       }
-      final resp = await req.close();
+      final resp = await req.close().timeout(const Duration(seconds: 30));
       final status = resp.statusCode;
       if (raw && status >= 200 && status < 300) {
         final builder = BytesBuilder(copy: false);
@@ -156,7 +156,7 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
         final bytes = builder.takeBytes();
         return _Resp(status, null, text: utf8.decode(bytes, allowMalformed: true), bytes: bytes);
       }
-      final text = await utf8.decoder.bind(resp).join();
+      final text = await utf8.decoder.bind(resp).join().timeout(const Duration(seconds: 60));
       dynamic decoded;
       if (text.isNotEmpty) {
         try {
@@ -267,7 +267,7 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
       req.headers.set(HttpHeaders.authorizationHeader, _basic);
       req.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
       req.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
-      resp = await req.close();
+      resp = await req.close().timeout(const Duration(seconds: 20));
     } on TransportException {
       rethrow;
     } catch (e) {
@@ -741,13 +741,22 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
       headers['origin'] = base.origin;
     }
     try {
-      final ws = await WebSocket.connect(wsUri.toString(), headers: headers);
+      HttpClient? pinned;
+      if (pinnedFingerprint != null && pinnedFingerprint!.isNotEmpty) {
+        pinned = HttpClient()..badCertificateCallback = (cert, host, port) => certFingerprint(cert.der) == pinnedFingerprint;
+      }
+      final ws = await WebSocket.connect(wsUri.toString(), headers: headers, customClient: pinned).timeout(const Duration(seconds: 15));
+      ws.pingInterval = const Duration(seconds: 20);
       return _WebSocketTerminalSocket(this, id, ws, directory: directory);
     } on WebSocketException catch (e) {
       if (e.message.contains('404')) throw const TransportException('PTY not found', TransportErrorKind.notFound, status: 404);
       // A refused upgrade (403/401) surfaces without a status code. Treat it
       // as unauthorized so connectPty retries with a single-use ticket.
       throw TransportException.unauthorized();
+    } on HandshakeException catch (e) {
+      throw TransportException.network('TLS handshake failed: ${e.message}');
+    } on TimeoutException {
+      throw TransportException.network('Terminal connection timed out');
     } on SocketException catch (e) {
       throw TransportException.network(e.message);
     }
@@ -768,6 +777,9 @@ class _WebSocketTerminalSocket implements TerminalSocket {
   final String? directory;
   final StreamController<String> _out = StreamController<String>.broadcast();
   late final StreamSubscription<dynamic> _sub;
+  late final ByteConversionSink _utf8 = const Utf8Decoder(allowMalformed: true).startChunkedConversion(_StrSink((s) {
+    if (!_out.isClosed && s.isNotEmpty) _out.add(s);
+  }));
 
   _WebSocketTerminalSocket(this.transport, this.id, this.ws, {this.directory}) {
     _sub = ws.listen(
@@ -776,7 +788,7 @@ class _WebSocketTerminalSocket implements TerminalSocket {
           _out.add(data);
         } else if (data is List<int>) {
           if (data.isNotEmpty && data.first == 0) return; // meta control frame {cursor}
-          _out.add(utf8.decode(data, allowMalformed: true));
+          _utf8.add(data);
         }
       },
       onError: (Object e) {
@@ -815,4 +827,13 @@ class _WebSocketTerminalSocket implements TerminalSocket {
     await ws.close();
     if (!_out.isClosed) await _out.close();
   }
+}
+
+class _StrSink implements Sink<String> {
+  final void Function(String) _f;
+  _StrSink(this._f);
+  @override
+  void add(String data) => _f(data);
+  @override
+  void close() {}
 }

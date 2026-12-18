@@ -201,6 +201,20 @@ class HarvController extends ChangeNotifier {
 
   Timer? _refetchTimer;
   Timer? _streamTimer;
+  Timer? _cacheTimer;
+  final Set<String> _cacheDirty = {};
+  final Map<String, int> _progressAt = {};
+  void _scheduleCache(String id) {
+    _cacheDirty.add(id);
+    _cacheTimer?.cancel();
+    _cacheTimer = Timer(const Duration(seconds: 3), () {
+      final ids = _cacheDirty.toList();
+      _cacheDirty.clear();
+      for (final i in ids) {
+        _cacheMessages(i);
+      }
+    });
+  }
   // Attachments of prompts queued offline (kept in memory only).
   final Map<String, List<PromptFile>> _offlineFiles = {};
 
@@ -260,7 +274,9 @@ class HarvController extends ChangeNotifier {
   }
 
   void setAppForeground(bool fg) {
+    final was = appInForeground;
     appInForeground = fg;
+    if (fg && !was && phase == ConnectionPhase.ready && _transport != null) unawaited(catchUpSync());
   }
 
   void useOfflineCache() {
@@ -443,6 +459,7 @@ class HarvController extends ChangeNotifier {
     _reconnector?.stop();
     _refetchTimer?.cancel();
     _streamTimer?.cancel();
+    _cacheTimer?.cancel();
     _transport?.dispose();
     companion?.dispose();
     super.dispose();
@@ -972,7 +989,7 @@ class HarvController extends ChangeNotifier {
           contextUsage = ContextUsage.fromSession(s, limit: limit);
         }
       }
-      _cacheMessages(id);
+      _scheduleCache(id);
       _notify();
     } on TransportException catch (e) {
       _messagesLoading[id] = false;
@@ -1131,7 +1148,11 @@ class HarvController extends ChangeNotifier {
         if (sid != null) {
           final chunk = '${e.data['output'] ?? e.data['delta'] ?? e.data['message'] ?? ''}';
           if (chunk.isNotEmpty) _writeAgentLog(sid, chunk);
-          _scheduleRefetch(sid);
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (nowMs - (_progressAt[sid] ?? 0) > 1500) {
+            _progressAt[sid] = nowMs;
+            _scheduleRefetch(sid);
+          }
         }
         break;
       case 'session.tool.success':

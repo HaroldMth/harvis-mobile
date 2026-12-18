@@ -191,8 +191,10 @@ class _TerminalPageState extends State<TerminalPage> {
     terminal.onOutput = (data) {
       tab.socket?.send(data);
     };
+    Timer? resizeTimer;
     terminal.onResize = (w, h, pw, ph) {
-      tab.socket?.resize(h, w);
+      resizeTimer?.cancel();
+      resizeTimer = Timer(const Duration(milliseconds: 200), () => tab.socket?.resize(h, w));
     };
     terminal.onTitleChange = (title) {
       if (mounted && title.isNotEmpty) setState(() => tab.title = title);
@@ -228,7 +230,10 @@ class _TerminalPageState extends State<TerminalPage> {
         title: title ?? fallbackTitle,
       );
       final tab = _newTabObject(pty.id, pty.title.isEmpty ? fallbackTitle : pty.title);
-      final sock = await t.connectPty(pty.id, rows: 30, cols: 100, directory: effectiveCwd);
+      final sock = await t.connectPty(pty.id, rows: 30, cols: 100, directory: effectiveCwd).catchError((Object e) {
+        t.deletePty(pty.id, directory: effectiveCwd).catchError((_) {});
+        throw e;
+      });
       _wire(tab, sock, t);
       if (!mounted) return;
       setState(() {
@@ -329,12 +334,12 @@ class _TerminalPageState extends State<TerminalPage> {
     if (query.isNotEmpty) {
       final lines = terminal.lines;
       final count = lines.length;
-      for (var i = 0; i < count; i++) {
+      for (var i = 0; i < count && _matches < 500; i++) {
         final line = lines[i];
         final text = line.getText();
         if (text.isEmpty) continue;
         var from = text.toLowerCase().indexOf(query.toLowerCase());
-        while (from >= 0) {
+        while (from >= 0 && _matches < 500) {
           try {
             final p1 = CellAnchor(from, owner: line);
             final p2 = CellAnchor(from + query.length, owner: line);

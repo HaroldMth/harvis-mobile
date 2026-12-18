@@ -345,7 +345,7 @@ class FullscreenCodePage extends StatelessWidget {
 class MarkdownBlock extends StatelessWidget {
   final String data;
   final bool selectable;
-  const MarkdownBlock(this.data, {super.key, this.selectable = true});
+  const MarkdownBlock(this.data, {super.key, this.selectable = false});
 
   static final _boxChars = RegExp(r'[┌┐└┘├┤┬┴┼─│╔╗╚╝╠╣╦╩╬═║█▓▒░▄▀■▲▼◄►]');
   static final _asciiArtLine = RegExp(r'^\s*(?:[+|/\\][-=+*|/\\\s]{3,}|.*-->.*|.*<--.*|\s{2,}[-=]{4,})\s*$');
@@ -658,7 +658,7 @@ class PinchableImage extends StatelessWidget {
       borderRadius: BorderRadius.circular(10),
       child: Container(
         color: c.codeBackground,
-        child: Image.memory(data, fit: BoxFit.contain, filterQuality: FilterQuality.medium, gaplessPlayback: true),
+        child: Image.memory(data, cacheWidth: 900, fit: BoxFit.contain, filterQuality: FilterQuality.medium, gaplessPlayback: true),
       ),
     );
   }
