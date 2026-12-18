@@ -52,3 +52,26 @@
 - `lib/state/settings.dart` + `lib/ui/settings.dart`: new "Desktop media controls" switch under Notifications & voice (off by default; asks for notification permission when turned on).
 - `lib/services/platform_services.dart`: notification channel, action wiring, show/cancel media notification (no-op in tests).
 - `flutter analyze` no errors/warnings, 45 Flutter tests pass. Not tested on the phone.
+
+## Slice 8 — HyperOS media notification + Hyper Island (done)
+- Replaced the slice-7 flutter_local_notifications media notification with an `audio_service` + `just_audio` MediaSession that mirrors the desktop player. `lib/services/harvis_audio_handler.dart` publishes the desktop track, artist, duration, position and play state; buttons (previous, play/pause, next, seek) route back to the companion.
+- `lib/services/media_notification.dart` (`DesktopMediaSession`) initializes `audio_service`, attaches the Hyper Island, publishes media, fetches album art via the companion, and clears on stop. Background entry point is now a no-op because `audio_service`'s foreground service handles background buttons itself.
+- `lib/services/hyper_island.dart` + `android/.../HyperIsland.kt`: posts a second notification with Xiaomi `miui.focus.*` extras so the island appears on HyperOS 3. No-op on other phones. `status()` returns not_xiaomi / no_focus_permission.
+- `MainActivity` now extends `AudioServiceActivity` and calls `HyperIsland.register(...)`.
+- `AndroidManifest.xml`: WAKE_LOCK, FOREGROUND_SERVICE, FOREGROUND_SERVICE_MEDIA_PLAYBACK permissions; `AudioService` service, `MediaButtonReceiver`, `IslandActionReceiver`, and the Xiaomi `com.xiaomi.xms.APP_ID` + `BUILD_TYPE_DEBUG` meta-data.
+- `DesktopMediaSession`/handler wiring is created at app start (`main.dart`) so the notification + island work with the app in the background. The `mediaNotification` settings toggle still drives polling (now 5 s, includes position/art).
+- Companion (`~/HARVIS/brain/mobile_companion.py`) now reports `artist`, `duration`, `position` and `art` in `/companion/desktop/media`, adds a `/companion/desktop/art` endpoint (MPRIS cover), and accepts a `seek` action. Restarted on the desktop; 14 pytest tests pass.
+- Verify: `flutter analyze` clean (only pre-existing curly-brace infos), 45 tests pass, `flutter build apk --debug` OK. Not tested on a real HyperOS 3 phone.
+
+### Verified against Xiaomi's Development Guide (dev.mi.com detail?pId=2131 / pId=2161)
+- `hasFocusPermission` uses `content://miui.statusbar.notification.public` + `canShowFocus(package)` — confirmed from the guide.
+- The `miui.focus.param` JSON structure (protocol, business, enableFloat, updatable, ticker, aodTitle, param_island, baseInfo, hintInfo) follows the guide's template.
+- Media Notifications auto-float on the island; the toggle is driven by the MediaSession PlaybackState (audio_service publishes it).
+
+### Not verified / known gaps
+- The Xiaomi `com.xiaomi.xms.APP_ID` is a placeholder (`YOUR_XIAOMI_APP_ID_PLACEHOLDER`). Must be replaced with a real APP_ID from Xiaomi's developer portal before release; HyperOS may ignore the island without it.
+- Three-button expanded layout: previous/next are registered as `miui.focus.action_prev/_next` and the toggle uses `hintInfo`. A multi-action template from Xiaomi's template library that places all three buttons was not applied (documented TODO in `HyperIsland.kt`).
+- The island's `miui.focus.paramtextInfo` text key follows the guide's example; not confirmed on a device.
+- Two notifications (audio_service + island) both show on Xiaomi by design (known limit).
+- The `mediaNotification` polling timer only runs while the app process is alive. Keeping it running with the app force-closed needs a dedicated foreground service beyond the media session.
+- Not tested on a real HyperOS 3 phone (no Xiaomi device on adb). The phone used was a non-Xiaomi (not attached at build time).
