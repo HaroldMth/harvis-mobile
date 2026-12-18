@@ -67,16 +67,36 @@ class CompanionMedia {
   final int brightness;
   final String player;
   final String title;
+  final String artist;
   final String status;
-  const CompanionMedia({this.volume = 0, this.muted = false, this.brightness = 0, this.player = '', this.title = '', this.status = 'Stopped'});
+  final int durationMs; // 0 when the player exposes no length
+  final int positionMs;
+  final String art; // MPRIS mpris:artUrl, '' when unavailable
+  const CompanionMedia({
+    this.volume = 0,
+    this.muted = false,
+    this.brightness = 0,
+    this.player = '',
+    this.title = '',
+    this.artist = '',
+    this.status = 'Stopped',
+    this.durationMs = 0,
+    this.positionMs = 0,
+    this.art = '',
+  });
   factory CompanionMedia.fromJson(Map<String, dynamic> j) => CompanionMedia(
         volume: (j['volume'] as num?)?.toInt() ?? 0,
         muted: j['muted'] == true,
         brightness: (j['brightness'] as num?)?.toInt() ?? 0,
         player: '${j['player'] ?? ''}',
         title: '${j['title'] ?? ''}',
+        artist: '${j['artist'] ?? ''}',
         status: '${j['status'] ?? 'Stopped'}',
+        durationMs: (j['duration'] as num?)?.toInt() ?? 0,
+        positionMs: (j['position'] as num?)?.toInt() ?? 0,
+        art: '${j['art'] ?? ''}',
       );
+  bool get isPlaying => status == 'Playing';
 }
 
 /// Authenticated client for the HARVIS desktop companion helper
@@ -166,6 +186,24 @@ class HarvCompanionClient {
   }
 
   Future<CompanionMedia> media() async => CompanionMedia.fromJson(await _json('GET', '/companion/desktop/media'));
+
+  Future<void> seekMedia(int positionMs) async =>
+      _json('POST', '/companion/desktop/media', body: {'action': 'seek', 'position': positionMs});
+
+  /// Downloads the current desktop player artwork (album cover) as PNG/JPEG.
+  Future<Uint8List?> artwork() async {
+    final req = await _client.getUrl(Uri.parse('$baseUrl/companion/desktop/art'));
+    _headers().forEach(req.headers.set);
+    final resp = await req.close();
+    if (resp.statusCode == 401 || resp.statusCode == 403) throw TransportException.unauthorized('Companion token rejected');
+    if (resp.statusCode != 200) return null;
+    final b = BytesBuilder(copy: false);
+    await for (final c in resp) {
+      b.add(c);
+    }
+    final bytes = b.takeBytes();
+    return bytes.isEmpty ? null : bytes;
+  }
 
   Future<void> setVolume(int level) async => _json('POST', '/companion/desktop/volume', body: {'level': level});
   Future<void> setBrightness(int level) async => _json('POST', '/companion/desktop/brightness', body: {'level': level});

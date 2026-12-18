@@ -33,7 +33,7 @@ abstract class PlatformServices {
   });
 
   Future<void> notify(int id, String title, String body);
-  void configureMediaNotification({required Future<void> Function(String action) onAction});
+  void configureMediaNotification({required Future<void> Function(String action, {Duration? seekTo}) onAction});
   Future<void> showMediaNotification({required CompanionMedia media, required String profileId});
   Future<void> cancelMediaNotification();
   Future<bool> speak(String text, {bool allowFallback = true});
@@ -64,7 +64,6 @@ class DeviceServices implements PlatformServices {
 
   bool _notificationsReady = false;
   bool _speechInitialized = false;
-  Future<void> Function(String action)? _mediaActionHandler;
   void Function(String)? _statusCb;
   void Function(String)? _errorCb;
 
@@ -101,15 +100,10 @@ class DeviceServices implements PlatformServices {
       const android = AndroidInitializationSettings('@mipmap/ic_launcher');
       await _notifications.initialize(
         const InitializationSettings(android: android),
-        onDidReceiveNotificationResponse: (r) {
-          final action = mediaActionOf(r.actionId);
-          if (action != null) _mediaActionHandler?.call(action);
-        },
         onDidReceiveBackgroundNotificationResponse: harvisMediaNotificationAction,
       );
       final androidImpl = _notifications.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
       await androidImpl?.createNotificationChannel(_channel);
-      await androidImpl?.createNotificationChannel(kMediaChannel);
       _notificationsReady = true;
     } catch (_) {
       _notificationsReady = false;
@@ -182,35 +176,44 @@ class DeviceServices implements PlatformServices {
   }
 
   @override
-  void configureMediaNotification({required Future<void> Function(String action) onAction}) {
-    _mediaActionHandler = onAction;
+  void configureMediaNotification({required Future<void> Function(String action, {Duration? seekTo}) onAction}) {
+    final h = DesktopMediaSession.handler;
+    if (h != null) {
+      h.onMediaAction = (action, {Duration? seekTo}) async {
+        await onAction(action);
+        await onAction('refresh');
+      };
+      h.onRefresh = () async => onAction('refresh');
+    }
   }
 
   @override
   Future<void> showMediaNotification({required CompanionMedia media, required String profileId}) async {
-    if (!_notificationsReady) return;
     try {
-      final androidImpl = _notifications.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-      final granted = await androidImpl?.areNotificationsEnabled() ?? true;
-      if (!granted) {
-        final status = await Permission.notification.status;
-        if (!status.isGranted) return;
+      final granted = await _notifications
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+          ?.areNotificationsEnabled() ?? true;
+      if (!granted && !(await Permission.notification.isGranted)) {
+        // Media notifications on Android 13+ still need POST_NOTIFICATIONS;
+        // if denied, nothing is shown.
       }
-      await _notifications.show(
-        kMediaNotificationId,
-        mediaNotificationTitle(media),
-        mediaNotificationBody(media),
-        NotificationDetails(android: mediaNotificationDetails(media)),
-        payload: profileId,
+      await DesktopMediaSession.update(
+        media,
+        fetchArt: () async {
+          final h = DesktopMediaSession.handler;
+          if (h == null) return null;
+          final comp = _companion;
+          if (comp == null) return null;
+          return comp.artwork();
+        },
       );
     } catch (_) {}
   }
 
   @override
   Future<void> cancelMediaNotification() async {
-    if (!_notificationsReady) return;
     try {
-      await _notifications.cancel(kMediaNotificationId);
+      await DesktopMediaSession.clear();
     } catch (_) {}
   }
 
@@ -524,11 +527,11 @@ class NoopServices implements PlatformServices {
   Future<void> notify(int id, String title, String body) async => notifications.add('$title|$body');
 
   @override
-  void configureMediaNotification({required Future<void> Function(String action) onAction}) {}
+  void configureMediaNotification({required Future<void> Function(String action, {Duration? seekTo}) onAction}) {}
 
   @override
   Future<void> showMediaNotification({required CompanionMedia media, required String profileId}) async {
-    testsMediaNotification = '$profileId|${mediaNotificationTitle(media)}|${mediaNotificationBody(media)}';
+    testsMediaNotification = '$profileId|${media.title}|${media.artist}|${media.status}';
   }
 
   @override

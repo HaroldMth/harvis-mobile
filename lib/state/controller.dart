@@ -658,7 +658,7 @@ Strict placement & safety rules:
     _mediaPollBusy = true;
     try {
       final media = await comp.media();
-      final sig = '${profile?.id ?? ''}|${media.title}|${media.player}|${media.status}|${media.volume}|${media.muted}';
+      final sig = '${profile?.id ?? ''}|${media.title}|${media.artist}|${media.status}|${media.positionMs}|${media.durationMs}|${media.volume}|${media.muted}|${media.art}';
       if (!force && sig == _mediaNotifSignature) return;
       _mediaNotifSignature = sig;
       await services.showMediaNotification(media: media, profileId: profile?.id ?? '');
@@ -669,11 +669,16 @@ Strict placement & safety rules:
     }
   }
 
-  Future<void> _handleMediaNotificationAction(String action) async {
+  Future<void> _handleMediaNotificationAction(String action, {Duration? seekTo}) async {
     final comp = companion;
     if (comp == null) return;
     try {
-      await comp.mediaAction(action);
+      if (action == 'seek') {
+        final pos = seekTo?.inMilliseconds;
+        if (pos != null) await comp.seekMedia(pos);
+      } else {
+        await comp.mediaAction(action);
+      }
     } catch (_) {}
     _mediaNotifSignature = null;
     await _pollMediaNotification(force: true);
