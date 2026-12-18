@@ -768,6 +768,23 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
     final data = asMap(_data(r));
     return asList(data['models']).map((e) => VoiceModelInfo.fromJson(asMap(e))).toList();
   }
+
+  @override
+  Future<void> setSessionInstruction(String sessionID, {required String key, required Object? value}) async {
+    await _request(
+      'PUT',
+      '/api/experimental/session/${Uri.encodeComponent(sessionID)}/instructions/entries/${Uri.encodeComponent(key)}',
+      body: {'value': value},
+    );
+  }
+
+  @override
+  Future<void> removeSessionInstruction(String sessionID, {required String key}) async {
+    await _request(
+      'DELETE',
+      '/api/experimental/session/${Uri.encodeComponent(sessionID)}/instructions/entries/${Uri.encodeComponent(key)}',
+    );
+  }
 }
 
 class _WebSocketTerminalSocket implements TerminalSocket {

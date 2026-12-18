@@ -79,7 +79,12 @@ class HarvController extends ChangeNotifier {
   final ProfileStore profileStore;
   final PlatformServices services;
 
-  HarvController({required this.settings, required this.profileStore, PlatformServices? services}) : services = services ?? DeviceServices();
+  HarvController({required this.settings, required this.profileStore, PlatformServices? services})
+      : services = services ?? DeviceServices() {
+    settings.addListener(_syncTts);
+    settings.addListener(_syncMediaNotification);
+    this.services.configureMediaNotification(onAction: _handleMediaNotificationAction);
+  }
 
   /// Test constructor: attaches a transport (e.g. SimulatorTransport) right
   /// away without touching secure storage.
@@ -87,7 +92,176 @@ class HarvController extends ChangeNotifier {
       : profileStore = MemoryProfileStore(),
         services = services ?? NoopServices(),
         _injectedTransport = transport,
-        _injectedProfile = profile;
+        _injectedProfile = profile {
+    settings.addListener(_syncTts);
+    settings.addListener(_syncMediaNotification);
+    this.services.configureMediaNotification(onAction: _handleMediaNotificationAction);
+  }
+
+  static const String _mobileVoiceInstructionKey = 'harvis.mobile.tts';
+  static const String mobileElevenLabsPrompt = r'''[HARVIS Mobile Voice Mode — ElevenLabs v3]
+The user is talking to you on the HARVIS Android app with ElevenLabs v3 expressive voice active (replies may be spoken aloud, and the mobile UI automatically hides bracketed audio direction tags from visible text).
+
+Naturally weave ElevenLabs v3 [audio tags] in square brackets into conversational prose, greetings, reactions, and explanations so spoken delivery sounds human, witty, and alive (typically 1-3 well-placed cues per conversational reply; skip tags entirely on purely raw code/data answers).
+
+Complete ElevenLabs v3 tag repertoire you may use:
+- Emotions & Mood:
+  - Positive / High Energy: [excited], [happy], [playful], [amazed], [proud], [awe]
+  - Calm / Thoughtful: [calm], [peaceful], [thoughtful], [reflective], [curious], [wistful], [resigned]
+  - Tense / Negative: [nervous], [anxious], [worried], [scared], [stressed], [frustrated], [upset], [mad], [sorrowful], [tired]
+  - Attitude: [sarcastic], [sarcastic tone], [sarcastically], [deadpan], [matter-of-fact], [dramatic tone]
+- Non-Verbal Sounds & Reactions: [laughs], [giggle], [soft chuckle], [sigh], [sighs], [gasps], [gasp], [breathes], [gulps], [stammers], [hesitates], [sniff], [sobbing], [cries], [groans]
+- Volume & Vocal Delivery: [whispers], [whispering], [softly], [quietly], [understated], [loudly], [shouts], [shouting], [booming]
+- Pacing, Rhythm & Emphasis: [pause], [pauses], [continues after a beat], [rushed], [rapid-fire], [slows down], [slowly], [deliberate], [drawn out], [emphasized], [stress on next word]
+- Custom & Combined Natural-Language Tags: Layer or invent descriptive English directions inside brackets such as [whispering, fearful], [soft, breathless tone], or [low, gravelly voice]; shift cues mid-sentence when tone changes; pair with "..." for hesitation, "—" for sharp breaks, and ALL CAPS on single words for vocal stress.
+
+Strict placement & safety rules:
+1. Place [audio tags] ONLY inside conversational prose — NEVER inside code blocks, inline backticks, file paths, shell commands, URLs, JSON/YAML, diffs, logs, or Markdown [link](url) labels.
+2. Never use SSML/XML tags like <break> (Eleven v3 does not use them).
+3. Never explain or mention the audio tags to the user unless directly asked about TTS.''';
+
+  bool companionElevenLabsConfigured = false;
+  Future<void>? _servicesInitFuture;
+  bool _importTriedThisSession = false;
+  String? lastTtsImportStatus;
+  final Map<String, bool> _syncedMobileVoiceMode = {};
+  Timer? _mediaNotificationTimer;
+  bool _mediaPollBusy = false;
+  String? _mediaNotifSignature;
+
+  void _syncTts() {
+    services.configureTts(
+      companion: companion,
+      useElevenLabs: settings.ttsEngine == 'elevenlabs',
+      voiceId: settings.elevenLabsVoiceId,
+      modelId: settings.elevenLabsModelId,
+    );
+    final sid = activeSessionId;
+    if (sid != null && phase == ConnectionPhase.ready && _transport != null) {
+      unawaited(_syncSessionVoiceInstructions(sid));
+    }
+  }
+
+  Future<bool> speakText(String text, {bool allowFallback = true}) async {
+    _syncTts();
+    final ok = await services.speak(text, allowFallback: allowFallback);
+    _notify();
+    return ok;
+  }
+
+  Future<void> setElevenLabsApiKey(String key) async {
+    await services.setElevenLabsApiKey(key);
+    if (key.trim().isNotEmpty) lastTtsImportStatus = null;
+    _syncTts();
+    _notify();
+  }
+
+  List<String> _desktopHomeCandidates() {
+    final dirs = <String>[];
+    final m = RegExp(r'^(/home/[^/]+|/Users/[^/]+)').firstMatch(workspace);
+    if (m != null) dirs.add(m.group(1)!);
+    if (!dirs.contains('/home/harold')) dirs.add('/home/harold');
+    if (workspace.isNotEmpty && !dirs.contains(workspace)) dirs.add(workspace);
+    return dirs;
+  }
+
+  /// Imports `ELEVENLABS_API_KEY` directly from desktop `~/.tokens` via OpenCode
+  /// without requiring Desktop Companion to be paired.
+  Future<({bool ok, String message})> importElevenLabsKeyFromDesktop({bool silent = false}) async {
+    final t = _transport;
+    if (t == null || phase != ConnectionPhase.ready) {
+      const msg = 'Desktop OpenCode server not connected.';
+      if (!silent) {
+        lastTtsImportStatus = msg;
+        _notify();
+      }
+      return (ok: false, message: msg);
+    }
+    if (t.isSimulator) {
+      const msg = 'Sandbox mode has no ~/.tokens file.';
+      if (!silent) {
+        lastTtsImportStatus = msg;
+        _notify();
+      }
+      return (ok: false, message: msg);
+    }
+    String? lastErr;
+    for (final dir in _desktopHomeCandidates()) {
+      try {
+        final content = await t.readFs('.tokens', directory: dir);
+        final key = DeviceServices.parseElevenLabsKeyFromTokens(content);
+        if (key.isNotEmpty) {
+          await services.setElevenLabsApiKey(key);
+          lastTtsImportStatus = 'Imported key from $dir/.tokens';
+          _syncTts();
+          _notify();
+          return (ok: true, message: lastTtsImportStatus!);
+        }
+        lastErr = 'ELEVENLABS_API_KEY not found in $dir/.tokens';
+      } on TransportException catch (e) {
+        lastErr = '$dir/.tokens: ${e.message}';
+      } catch (e) {
+        lastErr = '$dir/.tokens: $e';
+      }
+    }
+    final msg = lastErr ?? 'Could not read ~/.tokens from desktop.';
+    if (!silent || services.elevenLabsApiKey.isEmpty) {
+      lastTtsImportStatus = msg;
+      _notify();
+    }
+    return (ok: false, message: msg);
+  }
+
+  Future<void> _ensureElevenLabsKeyLoaded() async {
+    if (_importTriedThisSession) return;
+    _importTriedThisSession = true;
+    try {
+      await _servicesInitFuture;
+    } catch (_) {}
+    _syncTts();
+    if (settings.ttsEngine != 'elevenlabs' || services.elevenLabsApiKey.isNotEmpty) {
+      _notify();
+      return;
+    }
+    await importElevenLabsKeyFromDesktop(silent: true);
+  }
+
+  Future<void> _syncSessionVoiceInstructions(String sessionID) async {
+    final t = _transport;
+    if (t == null || phase != ConnectionPhase.ready) return;
+    final wantEleven = settings.ttsEngine == 'elevenlabs';
+    if (_syncedMobileVoiceMode[sessionID] == wantEleven) return;
+    try {
+      if (wantEleven) {
+        await t.setSessionInstruction(
+          sessionID,
+          key: _mobileVoiceInstructionKey,
+          value: mobileElevenLabsPrompt,
+        );
+      } else if (_syncedMobileVoiceMode.containsKey(sessionID)) {
+        await t.removeSessionInstruction(sessionID, key: _mobileVoiceInstructionKey);
+      }
+      _syncedMobileVoiceMode[sessionID] = wantEleven;
+    } catch (_) {
+      // Non-fatal: older servers or busy sessions should not block chatting.
+    }
+  }
+
+  Future<void> refreshTtsStatus() async {
+    final comp = companion;
+    if (comp == null) {
+      if (companionElevenLabsConfigured) {
+        companionElevenLabsConfigured = false;
+        _notify();
+      }
+      return;
+    }
+    try {
+      final res = await comp.ttsStatus();
+      companionElevenLabsConfigured = res['configured'] == true;
+      _notify();
+    } catch (_) {}
+  }
 
   OpenCodeTransport? _injectedTransport;
   ConnectionProfile? _injectedProfile;
@@ -298,7 +472,11 @@ class HarvController extends ChangeNotifier {
     _setBoot(0.14, 'Loading saved desktop profiles…');
     // Device services (TTS, notifications) can take seconds to bind on Android;
     // never hold the boot splash on them.
-    unawaited(services.init().catchError((_) {}));
+    _servicesInitFuture = services.init().then((_) {
+      _syncTts();
+      _notify();
+    }).catchError((_) {});
+    unawaited(_servicesInitFuture!);
     profiles = await profileStore.load();
     if (profiles.isEmpty) {
       phase = ConnectionPhase.unpaired;
@@ -331,6 +509,11 @@ class HarvController extends ChangeNotifier {
     _transport = null;
     await companion?.dispose();
     companion = null;
+    companionElevenLabsConfigured = false;
+    _importTriedThisSession = false;
+    _syncedMobileVoiceMode.clear();
+    _syncTts();
+    _syncMediaNotification();
   }
 
   Future<void> _attach(OpenCodeTransport t, ConnectionProfile p) async {
@@ -352,7 +535,10 @@ class HarvController extends ChangeNotifier {
     resolvedPermissions.clear();
     if (p.companionUrl != null && p.companionUrl!.isNotEmpty && p.companionToken != null && p.companionToken!.isNotEmpty) {
       companion = HarvCompanionClient(baseUrl: p.companionUrl!, token: p.companionToken!);
+      unawaited(refreshTtsStatus());
     }
+    _syncTts();
+    _syncMediaNotification();
     try {
       _setBoot(0.55, 'Verifying OpenCode server…', target: p.baseUrl);
       serverInfo = await t.info();
@@ -366,6 +552,7 @@ class HarvController extends ChangeNotifier {
       _setBoot(0.86, 'Loading sessions & workspace…', target: p.baseUrl);
       await refreshAll();
       _setBoot(1.0, 'Connected', target: p.baseUrl);
+      unawaited(_ensureElevenLabsKeyLoaded());
     } on TransportException catch (e) {
       _applyTransportError(e, initial: true);
     } catch (e) {
@@ -449,6 +636,49 @@ class HarvController extends ChangeNotifier {
     _notify();
   }
 
+  /// Starts or stops the ongoing desktop media notification.
+  void _syncMediaNotification() {
+    final on = settings.mediaNotification && settings.notificationsEnabled && companion != null;
+    if (!on) {
+      _mediaNotificationTimer?.cancel();
+      _mediaNotificationTimer = null;
+      _mediaNotifSignature = null;
+      unawaited(services.cancelMediaNotification());
+      return;
+    }
+    if (_mediaNotificationTimer != null) return;
+    _mediaNotificationTimer = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(_pollMediaNotification()));
+    unawaited(_pollMediaNotification());
+  }
+
+  Future<void> _pollMediaNotification({bool force = false}) async {
+    final comp = companion;
+    if (_mediaPollBusy || comp == null) return;
+    if (!settings.mediaNotification || !settings.notificationsEnabled) return;
+    _mediaPollBusy = true;
+    try {
+      final media = await comp.media();
+      final sig = '${profile?.id ?? ''}|${media.title}|${media.player}|${media.status}|${media.volume}|${media.muted}';
+      if (!force && sig == _mediaNotifSignature) return;
+      _mediaNotifSignature = sig;
+      await services.showMediaNotification(media: media, profileId: profile?.id ?? '');
+    } catch (_) {
+      // Ignore transient errors and keep the last notification.
+    } finally {
+      _mediaPollBusy = false;
+    }
+  }
+
+  Future<void> _handleMediaNotificationAction(String action) async {
+    final comp = companion;
+    if (comp == null) return;
+    try {
+      await comp.mediaAction(action);
+    } catch (_) {}
+    _mediaNotifSignature = null;
+    await _pollMediaNotification(force: true);
+  }
+
   void _notify() {
     if (!_disposed) notifyListeners();
   }
@@ -458,6 +688,7 @@ class HarvController extends ChangeNotifier {
     _disposed = true;
     _reconnector?.stop();
     _refetchTimer?.cancel();
+    _mediaNotificationTimer?.cancel();
     _streamTimer?.cancel();
     _cacheTimer?.cancel();
     _transport?.dispose();
@@ -682,6 +913,9 @@ class HarvController extends ChangeNotifier {
       await profileStore.save(profiles);
       await companion?.dispose();
       companion = HarvCompanionClient(baseUrl: url, token: token);
+      _syncTts();
+      _syncMediaNotification();
+      unawaited(refreshTtsStatus());
       _notify();
       return null;
     } catch (e) {
@@ -1272,7 +1506,7 @@ class HarvController extends ChangeNotifier {
         notify: !appInForeground || sid != activeSessionId,
       );
       if (settings.autoPlayTts && liveText != null && liveText.trim().isNotEmpty && sid == activeSessionId) {
-        services.speak(liveText.trim());
+        unawaited(speakText(liveText.trim()));
       }
     }
     _notify();
@@ -1374,6 +1608,7 @@ class HarvController extends ChangeNotifier {
     await refreshActiveSession();
     await refreshContextUsage();
     _cacheSessions();
+    unawaited(_syncSessionVoiceInstructions(id));
   }
 
   void closeSession() {
@@ -1502,6 +1737,7 @@ class HarvController extends ChangeNotifier {
     sendStatus[sid] = 'sending';
     _notify();
     try {
+      await _syncSessionVoiceInstructions(sid);
       final item = await t.prompt(sid, text: body, files: files, delivery: delivery, agent: agent, model: model ?? activeSession?.model);
       _optimisticIds.remove(localId);
       final list = _messages[sid];

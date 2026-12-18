@@ -144,5 +144,53 @@ void main() {
       expect(r3.errorTag, 'Unreachable');
       c.dispose();
     });
+
+    test('parses ELEVENLABS_API_KEY from ~/.tokens formats', () {
+      const tokens = '''
+# comment
+export OTHER_KEY=123
+ELEVENLABS_API_KEY="sk_test_quoted" # trailing comment
+''';
+      expect(DeviceServices.parseElevenLabsKeyFromTokens(tokens), 'sk_test_quoted');
+      expect(
+        DeviceServices.parseElevenLabsKeyFromTokens("export ELEVENLABS_API_KEY='sk_single'\n"),
+        'sk_single',
+      );
+      expect(
+        DeviceServices.parseElevenLabsKeyFromTokens('ELEVENLABS_API_KEY=sk_bare_123\n'),
+        'sk_bare_123',
+      );
+    });
+
+    test('syncs mobile ElevenLabs v3 audio-tag instruction on ElevenLabs mode and honors allowFallback: false', () async {
+      final sim = SimulatorTransport();
+      final svc = NoopServices()..simulateElevenFailure = true;
+      SharedPreferences.setMockInitialValues({});
+      final settings = await AppSettings.load();
+      final c = HarvController.test(settings: settings, services: svc, transport: sim);
+      await c.init();
+
+      final s = await c.newSession(title: 'Voice check');
+      await c.openSession(s!.id);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final entry = sim.instructionEntries[s.id]?['harvis.mobile.tts'];
+      expect(entry, isA<String>());
+      expect(entry as String, contains('[whispering, fearful]'));
+      expect(entry, contains('[soft chuckle]'));
+
+      // Missing key with allowFallback: false fails cleanly instead of speaking fallback TTS.
+      final strictOk = await c.speakText('[calm] Hello', allowFallback: false);
+      expect(strictOk, isFalse);
+      expect(svc.spoken, isEmpty);
+      expect(svc.lastTtsError, isNotNull);
+
+      // Switching to Android removes the mobile ElevenLabs instruction entry.
+      c.settings.setTtsEngine('android');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(sim.instructionEntries[s.id]?.containsKey('harvis.mobile.tts'), isFalse);
+
+      c.dispose();
+      await sim.dispose();
+    });
   });
 }

@@ -33,7 +33,7 @@ class MessageTile extends StatelessWidget {
     this.onEditResend,
   });
 
-  String _copyText() {
+  String _rawSpeakText() {
     if (message.type == 'assistant') {
       final text = message.content.where((p) => p.type == 'text').map((p) => p.text).join('\n');
       return text.trim().isEmpty ? message.plainText : text;
@@ -42,10 +42,20 @@ class MessageTile extends StatelessWidget {
     return message.text;
   }
 
+  String _copyText() {
+    final raw = _rawSpeakText();
+    if (message.type == 'assistant') {
+      return MarkdownBlock.stripAudioTagsForDisplay(raw);
+    }
+    return raw;
+  }
+
   Future<void> _longPress(BuildContext context) async {
     final c = AppScope.read(context);
     final text = _copyText();
+    final speakText = _rawSpeakText();
     final hasText = text.trim().isNotEmpty;
+    final canSpeak = speakText.trim().isNotEmpty;
     await showAppSheet<void>(
       context,
       builder: (ctx) => Column(
@@ -70,13 +80,13 @@ class MessageTile extends StatelessWidget {
                 onEditResend!(text);
               },
             ),
-          if (hasText)
+          if (canSpeak)
             ListTile(
               leading: const Icon(Icons.volume_up_rounded),
               title: const Text('Read aloud (TTS)'),
               onTap: () {
                 Navigator.pop(ctx);
-                c.services.speak(text);
+                c.speakText(speakText);
               },
             ),
           if (hasText)
@@ -129,6 +139,7 @@ class MessageTile extends StatelessWidget {
     final sid = sessionId ?? ctrl.activeSessionId;
     final isStreaming = isLast && running;
     final copyText = _copyText();
+    final speakText = _rawSpeakText();
     Widget body;
     switch (message.type) {
       case 'user':
@@ -144,6 +155,7 @@ class MessageTile extends StatelessWidget {
           onRegenerate: (!isStreaming && sid != null) ? () => ctrl.regenerateAssistantMessage(sid, message.id) : null,
           onOpenMore: () => _longPress(context),
           copyText: copyText,
+          speakText: speakText,
         );
         break;
       case 'shell':
@@ -356,6 +368,7 @@ class _AssistantBody extends StatelessWidget {
   final VoidCallback? onRegenerate;
   final VoidCallback? onOpenMore;
   final String copyText;
+  final String speakText;
   const _AssistantBody({
     required this.message,
     this.running = false,
@@ -365,6 +378,7 @@ class _AssistantBody extends StatelessWidget {
     this.onRegenerate,
     this.onOpenMore,
     this.copyText = '',
+    this.speakText = '',
   });
   @override
   Widget build(BuildContext context) {
@@ -443,10 +457,11 @@ class _AssistantBody extends StatelessWidget {
                     iconSize: 18,
                     color: speaking ? c.primary : c.textMuted,
                     onPressed: () {
+                      final toSpeak = speakText.trim().isNotEmpty ? speakText : copyText;
                       if (speaking) {
                         ctrl.services.stopSpeaking();
-                      } else if (copyText.trim().isNotEmpty) {
-                        ctrl.services.speak(copyText);
+                      } else if (toSpeak.trim().isNotEmpty) {
+                        ctrl.speakText(toSpeak);
                       }
                     },
                     icon: Icon(speaking ? Icons.stop_circle_outlined : Icons.volume_up_rounded),

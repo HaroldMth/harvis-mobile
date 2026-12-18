@@ -18,8 +18,12 @@ class AppSettings extends ChangeNotifier {
   int quietStartMin;
   int quietEndMin;
   bool autoPlayTts;
+  String ttsEngine; // elevenlabs | android
+  String elevenLabsVoiceId;
+  String elevenLabsModelId;
   bool haptics;
   bool notificationsEnabled;
+  bool mediaNotification;
   bool reduceMotion;
   bool useBuiltinKeyboard;
   String preferredShell;
@@ -41,8 +45,12 @@ class AppSettings extends ChangeNotifier {
     required this.quietStartMin,
     required this.quietEndMin,
     required this.autoPlayTts,
+    required this.ttsEngine,
+    required this.elevenLabsVoiceId,
+    required this.elevenLabsModelId,
     required this.haptics,
     required this.notificationsEnabled,
+    required this.mediaNotification,
     required this.reduceMotion,
     required this.useBuiltinKeyboard,
     required this.preferredShell,
@@ -63,8 +71,12 @@ class AppSettings extends ChangeNotifier {
   static const _kQuietStart = 'harvis.quietStart';
   static const _kQuietEnd = 'harvis.quietEnd';
   static const _kTts = 'harvis.autoPlayTts';
+  static const _kTtsEngine = 'harvis.ttsEngine';
+  static const _kElevenVoiceId = 'harvis.elevenLabsVoiceId';
+  static const _kElevenModelId = 'harvis.elevenLabsModelId';
   static const _kHaptics = 'harvis.haptics';
   static const _kNotify = 'harvis.notifications';
+  static const _kMediaNotify = 'harvis.mediaNotification';
   static const _kReduce = 'harvis.reduceMotion';
   static const _kBuiltinKeyboard = 'harvis.builtinKeyboard';
   static const _kPreferredShell = 'harvis.preferredShell';
@@ -102,8 +114,12 @@ class AppSettings extends ChangeNotifier {
       quietStartMin: p.getInt(_kQuietStart) ?? (22 * 60),
       quietEndMin: p.getInt(_kQuietEnd) ?? (7 * 60),
       autoPlayTts: p.getBool(_kTts) ?? false,
+      ttsEngine: p.getString(_kTtsEngine) ?? 'elevenlabs',
+      elevenLabsVoiceId: p.getString(_kElevenVoiceId) ?? 'rrIua2BxiuHg5SA4dAwK',
+      elevenLabsModelId: p.getString(_kElevenModelId) ?? 'eleven_v3',
       haptics: p.getBool(_kHaptics) ?? true,
       notificationsEnabled: p.getBool(_kNotify) ?? true,
+      mediaNotification: p.getBool(_kMediaNotify) ?? false,
       reduceMotion: p.getBool(_kReduce) ?? false,
       useBuiltinKeyboard: p.getBool(_kBuiltinKeyboard) ?? false,
       preferredShell: p.getString(_kPreferredShell) ?? 'fish',
@@ -126,8 +142,12 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setInt(_kQuietStart, quietStartMin);
     await _prefs.setInt(_kQuietEnd, quietEndMin);
     await _prefs.setBool(_kTts, autoPlayTts);
+    await _prefs.setString(_kTtsEngine, ttsEngine);
+    await _prefs.setString(_kElevenVoiceId, elevenLabsVoiceId);
+    await _prefs.setString(_kElevenModelId, elevenLabsModelId);
     await _prefs.setBool(_kHaptics, haptics);
     await _prefs.setBool(_kNotify, notificationsEnabled);
+    await _prefs.setBool(_kMediaNotify, mediaNotification);
     await _prefs.setBool(_kReduce, reduceMotion);
     await _prefs.setBool(_kBuiltinKeyboard, useBuiltinKeyboard);
     await _prefs.setString(_kPreferredShell, preferredShell);
@@ -180,6 +200,26 @@ class AppSettings extends ChangeNotifier {
     _save();
   }
 
+  void setTtsEngine(String engine) {
+    ttsEngine = engine == 'android' ? 'android' : 'elevenlabs';
+    notifyListeners();
+    _save();
+  }
+
+  void setElevenLabsVoiceId(String voiceId) {
+    final v = voiceId.trim();
+    elevenLabsVoiceId = v.isEmpty ? 'rrIua2BxiuHg5SA4dAwK' : v;
+    notifyListeners();
+    _save();
+  }
+
+  void setElevenLabsModelId(String modelId) {
+    final m = modelId.trim();
+    elevenLabsModelId = m.isEmpty ? 'eleven_v3' : m;
+    notifyListeners();
+    _save();
+  }
+
   void setHaptics(bool on) {
     haptics = on;
     notifyListeners();
@@ -188,6 +228,12 @@ class AppSettings extends ChangeNotifier {
 
   void setNotificationsEnabled(bool on) {
     notificationsEnabled = on;
+    notifyListeners();
+    _save();
+  }
+
+  void setMediaNotification(bool on) {
+    mediaNotification = on;
     notifyListeners();
     _save();
   }

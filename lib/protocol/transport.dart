@@ -150,4 +150,6 @@ abstract class OpenCodeTransport {
   Future<void> deletePty(String id, {String? directory});
   Future<TerminalSocket> connectPty(String id, {int? rows, int? cols, String? directory});
   Future<List<VoiceModelInfo>> listVoiceModels();
+  Future<void> setSessionInstruction(String sessionID, {required String key, required Object? value});
+  Future<void> removeSessionInstruction(String sessionID, {required String key});
 }
