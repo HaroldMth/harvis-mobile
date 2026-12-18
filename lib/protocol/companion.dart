@@ -109,8 +109,8 @@ class HarvCompanionClient {
         req.contentLength = bytes.length;
         req.add(bytes);
       }
-      final resp = await req.close();
-      final text = await utf8.decoder.bind(resp).join();
+      final resp = await req.close().timeout(const Duration(seconds: 20));
+      final text = await utf8.decoder.bind(resp).join().timeout(const Duration(seconds: 30));
       if (resp.statusCode == 401 || resp.statusCode == 403) throw TransportException.unauthorized('Companion token rejected');
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw TransportException.server('Companion error ${resp.statusCode}: $text', resp.statusCode);

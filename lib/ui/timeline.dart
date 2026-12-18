@@ -528,7 +528,8 @@ class _ReasoningBlockState extends State<ReasoningBlock> {
     final c = context.colors;
     final started = widget.startedAt;
     final elapsed = started == null ? null : (DateTime.now().millisecondsSinceEpoch - started) / 1000.0;
-    final preview = widget.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final head = widget.text.trimLeft();
+    final preview = (head.length > 300 ? head.substring(0, 300) : head).replaceAll(RegExp(r'\s+'), ' ').trim();
     return Container(
       margin: const EdgeInsets.only(bottom: 8, top: 2),
       decoration: BoxDecoration(color: c.surfaceRaised.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(10), border: Border.all(color: c.border)),
@@ -583,6 +584,16 @@ class ToolCard extends StatefulWidget {
 class _ToolCardState extends State<ToolCard> {
   bool _wrap = false;
   bool _expanded = false;
+  ToolState? _memoFor;
+  String _memoOut = '';
+  String? _memoImg;
+
+  void _memo(ToolState? st) {
+    if (identical(st, _memoFor)) return;
+    _memoFor = st;
+    _memoOut = stripAnsi(st?.outputText ?? '').trim();
+    _memoImg = st?.imageDataUrl;
+  }
 
   ContentPart get part => widget.part;
   bool get live => widget.live;
@@ -644,17 +655,18 @@ class _ToolCardState extends State<ToolCard> {
 
   @override
   Widget build(BuildContext context) {
-    final c = AppScope.of(context);
+    final c = AppScope.read(context);
     final colors = context.colors;
     final st = part.toolState;
+    _memo(st);
     final (icon, subtitle) = _describe();
     final running = st?.isRunning ?? false;
     final error = st?.isError ?? false;
     final completed = st?.isCompleted ?? false;
-    final out = stripAnsi(st?.outputText ?? '').trim();
+    final out = _memoOut;
     final patch = _diffPatch();
     final file = _fileOf();
-    final imageUrl = st?.imageDataUrl;
+    final imageUrl = _memoImg;
     final isShell = (part.name ?? '').toLowerCase() == 'bash' || (part.name ?? '').toLowerCase() == 'shell';
     final isSub = (part.name ?? '').toLowerCase() == 'task' || (part.name ?? '').toLowerCase() == 'subagent' || (part.name ?? '').toLowerCase() == 'agent';
     final additions = (st?.metadata['additions'] as num?)?.toInt() ?? (patch == null ? 0 : RegExp(r'^\+', multiLine: true).allMatches(patch).length);
@@ -722,7 +734,7 @@ class _ToolCardState extends State<ToolCard> {
       ),
     );
 
-    final showDetails = _expanded || live || error || (patch != null && patch.trim().isNotEmpty);
+    final showDetails = _expanded || live || error;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -872,12 +884,20 @@ class _ShellMessage extends StatefulWidget {
 
 class _ShellMessageState extends State<_ShellMessage> {
   bool _wrap = false;
+  String? _rawFor;
+  String _outMemo = '';
 
   @override
   Widget build(BuildContext context) {
-    final c = AppScope.of(context);
+    final c = AppScope.read(context);
     final colors = context.colors;
-    final out = stripAnsi(widget.message.shellOutput ?? '');
+    final raw = widget.message.shellOutput ?? '';
+    if (!identical(raw, _rawFor)) {
+      _rawFor = raw;
+      _outMemo = stripAnsi(raw);
+    }
+    final out = _outMemo;
+    final shown = out.length > 20000 ? out.substring(out.length - 20000) : out;
     final running = widget.message.shellStatus == 'running';
     final sid = widget.sessionId ?? c.activeSessionId;
     return Container(
@@ -912,10 +932,10 @@ class _ShellMessageState extends State<_ShellMessage> {
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(10),
                 child: _wrap
-                    ? SelectableText(out, style: monoStyle(context, size: 11.5, color: colors.textMuted, height: 1.4))
+                    ? SelectableText(shown, style: monoStyle(context, size: 11.5, color: colors.textMuted, height: 1.4))
                     : SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
-                        child: SelectableText(out, style: monoStyle(context, size: 11.5, color: colors.textMuted, height: 1.4)),
+                        child: SelectableText(shown, style: monoStyle(context, size: 11.5, color: colors.textMuted, height: 1.4)),
                       ),
               ),
             ),

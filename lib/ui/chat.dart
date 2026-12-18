@@ -772,6 +772,7 @@ class _ChatPaneState extends State<ChatPane> {
                             if (shouldShow != _showJumpDown && mounted) {
                               setState(() => _showJumpDown = shouldShow);
                             }
+                            if (dist < 40) _userScrolledUp = false;
                             if (n is UserScrollNotification) {
                               _userScrolledUp = n.direction == ScrollDirection.idle ? _userScrolledUp : (dist > 140);
                             }
@@ -816,7 +817,10 @@ class _ChatPaneState extends State<ChatPane> {
                       elevation: 2,
                       child: InkWell(
                         customBorder: const CircleBorder(),
-                        onTap: () => _maybeScroll(true),
+                        onTap: () {
+                          _userScrolledUp = false;
+                          _maybeScroll(true);
+                        },
                         child: SizedBox(width: 40, height: 40, child: Icon(Icons.arrow_downward_rounded, size: 20, color: colors.text)),
                       ),
                     ),
@@ -848,7 +852,7 @@ class _ChatPaneState extends State<ChatPane> {
 
     return Stack(
       children: [
-        IgnorePointer(ignoring: showHome, child: chatView),
+        Offstage(offstage: showHome, child: chatView),
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 240),
           switchInCurve: Curves.easeOutCubic,
@@ -1479,7 +1483,8 @@ class _ComposerState extends State<_Composer> {
   @override
   void dispose() {
     _shell?.keyboardDismiss.removeListener(_onKbDismiss);
-    _shell?.setBuiltinKeyboardOpen(false);
+    final shellRef = _shell;
+    WidgetsBinding.instance.addPostFrameCallback((_) => shellRef?.setBuiltinKeyboardOpen(false));
     _text.removeListener(_onTextChanged);
     _focus.removeListener(_onFocusChanged);
     _controller?.settings.setDraft(widget.sessionId, _text.text);
@@ -1553,7 +1558,11 @@ class _ComposerState extends State<_Composer> {
       final name = cmdMatch.group(1)!;
       final args = cmdMatch.group(2) ?? '';
       _text.clear();
-      await c.sendCommand(name, args);
+      try {
+        await c.sendCommand(name, args);
+      } catch (e) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Send failed: $e'), behavior: SnackBarBehavior.floating));
+      }
     } else {
       var body = raw;
       var delivery = _delivery;
@@ -1567,7 +1576,11 @@ class _ComposerState extends State<_Composer> {
         _attachments = [];
         _mentions = [];
       });
-      await c.sendPrompt(body, files: files, sessionId: widget.sessionId, deliveryOverride: delivery);
+      try {
+        await c.sendPrompt(body, files: files, sessionId: widget.sessionId, deliveryOverride: delivery);
+      } catch (e) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Send failed: $e'), behavior: SnackBarBehavior.floating));
+      }
     }
     if (mounted) setState(() => _sending = false);
   }
@@ -1666,13 +1679,13 @@ class _ComposerState extends State<_Composer> {
           final base = _text.text.trimRight();
           final next = base.isEmpty ? txt.trim() : '$base ${txt.trim()}';
           _text.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: next.length));
-          setState(() => _attachments.removeAt(index));
+          setState(() => _attachments.remove(f));
           return;
         }
       } catch (_) {}
     }
     if (!mounted) return;
-    setState(() => _attachments.removeAt(index));
+    setState(() => _attachments.remove(f));
     await c.sendPrompt('Transcribe this voice note and answer it.', files: [f], sessionId: widget.sessionId);
   }
 

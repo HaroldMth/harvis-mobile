@@ -102,6 +102,8 @@ class _DesktopPageState extends State<DesktopPage> {
         final frame = await codec.getNextFrame();
         _shotW = frame.image.width;
         _shotH = frame.image.height;
+        frame.image.dispose();
+        codec.dispose();
       } catch (_) {}
       setState(() {
         _screenshot = data;

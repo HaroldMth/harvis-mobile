@@ -33,6 +33,7 @@ class _FilesPageState extends State<FilesPage> {
   List<FsEntry> _findResults = [];
   bool _searching = false;
   bool _showHidden = false;
+  int _listSeq = 0;
   final Set<String> _selected = {};
 
   @override
@@ -66,8 +67,7 @@ class _FilesPageState extends State<FilesPage> {
           (d) =>
               d.file == file ||
               file.endsWith('/${d.file}') ||
-              d.file.endsWith('/$file') ||
-              d.file.endsWith(file.split('/').last),
+              d.file.endsWith('/$file'),
         )
         .toList();
     if (match.isEmpty) return;
@@ -83,6 +83,7 @@ class _FilesPageState extends State<FilesPage> {
     final c = AppScope.read(context);
     final t = c.transport;
     if (t == null) return;
+    final seq = ++_listSeq;
     var clean = path.trim();
     while (clean.length > 1 && clean.endsWith('/')) {
       clean = clean.substring(0, clean.length - 1);
@@ -95,7 +96,7 @@ class _FilesPageState extends State<FilesPage> {
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         final entries = await t.listFs(clean, directory: c.workspace);
-        if (!mounted) return;
+        if (!mounted || seq != _listSeq) return;
         setState(() {
           _path = clean;
           _entries = entries;
@@ -171,7 +172,7 @@ class _FilesPageState extends State<FilesPage> {
     try {
       final res = await FilePicker.platform.pickFiles(
         allowMultiple: true,
-        withData: true,
+        withData: false,
       );
       if (res == null || res.files.isEmpty) return;
       var ok = 0;
@@ -1137,13 +1138,14 @@ _Loaded _classify(Uint8List bytes, String name) {
   final dot = name.lastIndexOf('.');
   final ext = dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
   if (_imageExts.contains(ext)) return _Loaded(bytes, _ViewKind.image, null);
+  if (bytes.length > 2 * 1024 * 1024) return _Loaded(bytes, _ViewKind.binary, null);
   if (_binaryExts.contains(ext) || bytes.contains(0))
     return _Loaded(bytes, _ViewKind.binary, null);
-  return _Loaded(
-    bytes,
-    _ViewKind.text,
-    utf8.decode(bytes, allowMalformed: true),
-  );
+  try {
+    return _Loaded(bytes, _ViewKind.text, utf8.decode(bytes));
+  } on FormatException {
+    return _Loaded(bytes, _ViewKind.binary, null);
+  }
 }
 
 /// Opens one or more files. Text is rendered lazily, images are decoded from
@@ -1185,6 +1187,9 @@ class _FileViewerPageState extends State<FileViewerPage> {
   bool _saving = false;
   bool _preview = true;
   final TextEditingController _editor = TextEditingController();
+  String? _lastText;
+  List<String> _lastLines = const [];
+  int _lastMax = 0;
 
   @override
   void dispose() {
@@ -1293,7 +1298,7 @@ class _FileViewerPageState extends State<FileViewerPage> {
 
   @override
   Widget build(BuildContext context) {
-    final c = AppScope.of(context);
+    final c = AppScope.read(context);
     final colors = context.colors;
     final path = _curPath;
     final l = _ready[path];
@@ -1489,11 +1494,16 @@ class _FileViewerPageState extends State<FileViewerPage> {
 
   Widget _textView(BuildContext context, String text) {
     final colors = context.colors;
-    final lines = text.split('\n');
-    var maxLen = 0;
-    for (final line in lines) {
-      if (line.length > maxLen) maxLen = line.length;
+    if (!identical(text, _lastText)) {
+      _lastText = text;
+      _lastLines = text.split('\n');
+      _lastMax = 0;
+      for (final line in _lastLines) {
+        if (line.length > _lastMax) _lastMax = line.length;
+      }
     }
+    final lines = _lastLines;
+    var maxLen = _lastMax;
     if (maxLen > _maxRenderedLine) maxLen = _maxRenderedLine;
     // Fixed content width keeps long lines scrollable instead of wrapping or overflowing.
     final width = 54 + 10 + maxLen * 8.0 + 20;

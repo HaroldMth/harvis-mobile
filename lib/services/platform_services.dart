@@ -36,6 +36,8 @@ class DeviceServices implements PlatformServices {
   final ValueNotifier<bool> _speaking = ValueNotifier<bool>(false);
   bool _notificationsReady = false;
   bool _speechInitialized = false;
+  void Function(String)? _statusCb;
+  void Function(String)? _errorCb;
 
   static const AndroidNotificationChannel _channel = AndroidNotificationChannel(
     'harvis_events',
@@ -94,7 +96,9 @@ class DeviceServices implements PlatformServices {
     try {
       await _tts.stop();
       _speaking.value = true;
-      final res = await _tts.speak(text);
+      var clean = text.replaceAll(RegExp(r'```[\s\S]*?```'), ' code block. ').replaceAll(RegExp(r'[*_`#>|]+'), '');
+      if (clean.length > 3800) clean = clean.substring(0, 3800);
+      final res = await _tts.speak(clean);
       if (res != 1) _speaking.value = false;
     } catch (_) {
       _speaking.value = false;
@@ -174,10 +178,12 @@ class DeviceServices implements PlatformServices {
     try {
       final micOk = await requestMic();
       if (!micOk) return false;
+      _statusCb = onStatus;
+      _errorCb = onError;
       if (!_speechInitialized) {
         _speechInitialized = await _speech.initialize(
-          onStatus: (s) => onStatus?.call(s),
-          onError: (e) => onError?.call(e.errorMsg),
+          onStatus: (s) => _statusCb?.call(s),
+          onError: (e) => _errorCb?.call(e.errorMsg),
         );
       }
       if (!_speechInitialized) return false;
