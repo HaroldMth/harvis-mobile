@@ -251,9 +251,17 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
       return tok;
     } on TransportException catch (e) {
       if (e.kind == TransportErrorKind.rateLimited) rethrow;
-      if (e.kind == TransportErrorKind.unauthorized) throw const TransportException('Pairing code expired', TransportErrorKind.invalidRequest, status: 401, tag: 'PairingExpired');
-      if (e.kind == TransportErrorKind.notFound) throw const TransportException('Pairing code is invalid', TransportErrorKind.invalidRequest, status: 404, tag: 'PairingInvalid');
       if (e.isNetwork) rethrow;
+      if (e.kind == TransportErrorKind.unauthorized) {
+        // keep the server's own wording (it says which code was rejected/expired)
+        throw TransportException(
+          e.message.trim().isEmpty ? 'Pairing code rejected (HTTP 401)' : e.message.trim(),
+          TransportErrorKind.invalidRequest,
+          status: 401,
+          tag: 'PairingExpired',
+        );
+      }
+      if (e.kind == TransportErrorKind.notFound) throw TransportException(e.message.isEmpty ? 'Pairing code is invalid' : e.message, TransportErrorKind.invalidRequest, status: 404, tag: 'PairingInvalid');
       throw TransportException.invalid(e.message, 'PairingInvalid');
     }
   }

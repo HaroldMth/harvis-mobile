@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../protocol/companion.dart';
 import 'harvis_audio_handler.dart';
@@ -18,7 +21,7 @@ class DesktopMediaSession {
   DesktopMediaSession._();
 
   static HarvisAudioHandler? _handler;
-  static String _lastSig = '';
+  static String _lastTrackSig = '';
 
   static HarvisAudioHandler? get handler => _handler;
 
@@ -29,9 +32,13 @@ class DesktopMediaSession {
     try {
       final h = await initAudio();
       _handler = h;
-      await HyperIsland.attach(h);
+      // The extra island notification duplicated the media notification (two
+      // entries on Xiaomi). HyperOS floats the standard media notification to
+      // the island itself, so only clear any leftover island notification.
+      await HyperIsland.detach();
       return h;
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('audio_service init failed: $e\n$st');
       return null;
     }
   }
@@ -40,48 +47,65 @@ class DesktopMediaSession {
     await _handler?.stop();
     await HyperIsland.detach();
     _handler = null;
-    _lastSig = '';
+    _lastTrackSig = '';
   }
 
   /// Publishes the desktop track + playback state to the media session.
-  /// Downloads artwork only when the track (and its cover) actually changes.
+  /// The track (and its artwork) is republished only when it changes; later
+  /// calls just update the playback state and position.
   static Future<void> update(CompanionMedia media, {Future<Uint8List?> Function()? fetchArt}) async {
     final h = _handler;
     if (h == null) return;
-    final sig = '${media.title}|${media.artist}|${media.status}|${media.durationMs}|${media.positionMs}|${media.art}';
-    final changed = sig != _lastSig;
-    _lastSig = sig;
 
-    final playing = media.isPlaying;
     final active = media.title.isNotEmpty || media.artist.isNotEmpty;
     if (!active) {
-      await h.setTrack(id: '', title: '', artist: '');
-      h.updatePlayback(playing: false, state: AudioProcessingState.idle);
+      await clear();
       return;
     }
 
-    final duration = media.durationMs > 0 ? Duration(milliseconds: media.durationMs) : null;
-    await h.setTrack(
-      id: '${media.player}:${media.title}',
-      title: media.title,
-      artist: media.artist,
-      duration: duration,
-    );
+    final trackSig = '${media.player}|${media.title}|${media.artist}|${media.durationMs}|${media.art}';
+    if (trackSig != _lastTrackSig) {
+      _lastTrackSig = trackSig;
+      Uri? artUri;
+      h.art = null;
+      if (fetchArt != null && media.art.isNotEmpty) {
+        try {
+          final bytes = await fetchArt();
+          if (bytes != null) {
+            h.art = bytes;
+            artUri = await _writeArt(bytes);
+          }
+        } catch (e) {
+          debugPrint('artwork fetch failed: $e');
+        }
+      }
+      await h.setTrack(
+        id: '${media.player}:${media.title}',
+        title: media.title,
+        artist: media.artist,
+        duration: media.durationMs > 0 ? Duration(milliseconds: media.durationMs) : null,
+        artUri: artUri,
+      );
+    }
+
     h.updatePlayback(
-      playing: playing,
-      state: playing ? AudioProcessingState.ready : AudioProcessingState.ready,
+      playing: media.isPlaying,
+      state: AudioProcessingState.ready,
       position: Duration(milliseconds: media.positionMs),
       bufferedPosition: Duration(milliseconds: media.positionMs),
     );
+  }
 
-    // Artwork: refresh only when the track or its art URL changed.
-    if (changed && fetchArt != null && media.art.isNotEmpty) {
-      try {
-        final bytes = await fetchArt();
-        h.art = bytes;
-      } catch (_) {
-        h.art = null;
-      }
+  /// audio_service takes artwork as a URI, so the cover is written to a file.
+  static Future<Uri?> _writeArt(Uint8List bytes) async {
+    try {
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/harvis_art_${bytes.length}_${bytes.hashCode}.img');
+      await file.writeAsBytes(bytes, flush: true);
+      return file.uri;
+    } catch (e) {
+      debugPrint('artwork write failed: $e');
+      return null;
     }
   }
 
@@ -92,7 +116,7 @@ class DesktopMediaSession {
     h.art = null;
     await h.setTrack(id: '', title: '', artist: '');
     h.updatePlayback(playing: false, state: AudioProcessingState.idle);
-    _lastSig = '';
+    _lastTrackSig = '';
   }
 }
 

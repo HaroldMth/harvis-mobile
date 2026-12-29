@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>HARVIS keyboard</title>
+<style>
+:root{--bg:#000;--kb:#101010;--k:#222;--fn:#171717;--tx:#f4f4f4;--mut:#888;--y:#ffcc00;color-scheme:dark}
+@media(prefers-color-scheme:light){:root{--bg:#fff;--kb:#e8e8ea;--k:#fff;--fn:#d3d3d8;--tx:#111;--mut:#666;--y:#8a6d00;color-scheme:light}}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--tx);font:16px/1.4 system-ui,sans-serif}
+.app{max-width:430px;margin:auto;height:100vh;height:100dvh;display:flex;flex-direction:column}
+textarea{flex:1;min-height:0;resize:none;background:none;border:0;outline:0;color:inherit;font:18px/1.5 system-ui,sans-serif;padding:18px}
+#kb{background:var(--kb);border-radius:18px 18px 0 0;padding:6px 3px calc(8px + env(safe-area-inset-bottom));user-select:none;touch-action:none}
+.r{display:flex;gap:5px;margin-top:8px;justify-content:center}
+button{flex:1;min-width:0;height:44px;border:0;border-radius:8px;background:var(--k);color:inherit;font:19px system-ui,sans-serif;display:grid;place-items:center;position:relative;box-shadow:0 1px 0 #0008;transition:transform .09s,background .15s}
+button.down{background:var(--fn);transform:scale(.94)}
+.fn{background:var(--fn);flex:1.5;font-size:13px}
+.num button,.bar button{height:38px;font-size:16px}
+.bar{margin-top:0}.bar button{background:none;box-shadow:none;color:var(--mut)}
+.term button{height:34px;font:12px ui-monospace,monospace;background:var(--fn)}
+.sp{flex:5;font-size:13px;color:var(--mut)}
+.go{background:var(--y);color:var(--kb)}
+.on{background:var(--y);color:var(--kb)}.bar .on{background:none;color:var(--y)}
+svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+button small{position:absolute;top:2px;right:4px;font-size:9px;color:var(--mut)}
+.tip{position:fixed;min-width:44px;height:52px;padding:0 12px;border-radius:12px;background:var(--y);color:var(--kb);display:grid;place-items:center;font-size:26px;pointer-events:none;transform:translateX(-50%)}
+@media(prefers-reduced-motion){*{transition:none!important}}
+button{overflow:hidden;transition:transform .35s cubic-bezier(.3,1.8,.5,1),background .3s,color .3s}
+button.down{transition-duration:.05s}
+button::after{content:"";position:absolute;inset:0;border-radius:inherit;background:var(--y);opacity:0;transition:opacity .35s;pointer-events:none}
+button.down::after{opacity:.22;transition:none}
+.tip{animation:tipin .16s cubic-bezier(.3,1.6,.5,1);transition:opacity .15s,transform .15s}
+.tip.out{opacity:0;transform:translateX(-50%) translateY(8px) scale(.85)}
+@keyframes tipin{from{opacity:0;transform:translateX(-50%) translateY(14px) scale(.6)}}
+@media(prefers-reduced-motion){*,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="app">
+<textarea id="t" inputmode="none" placeholder="Tap the keys…" aria-label="Typing area"></textarea>
+<div id="kb" aria-label="Keyboard"></div>
+</div>
+<script>
+const t=document.getElementById('t'),kb=document.getElementById('kb');
+const P={shift:'M12 4l8 8h-4v7H8v-7H4z',caps:'M12 3l8 8h-4v5H8v-5H4zM8 20h8',del:'M9 5h12v14H9l-6-7zM12 9l6 6M18 9l-6 6',enter:'M20 5v7H5M9 8l-4 4 4 4',emoji:'M12 3a9 9 0 1 0 .1 0M8 14q4 4 8 0M9 9h.01M15 9h.01',mic:'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3',clip:'M9 4h6v3H9zM9 5H6v16h12V5h-3',sound:'M4 9h4l5-4v14l-5-4H4zM17 9a4 4 0 0 1 0 6',mute:'M4 9h4l5-4v14l-5-4H4zM17 9l5 6M22 9l-5 6',undo:'M9 7l-5 5 5 5M4 12h11a5 5 0 0 1 5 5',left:'M15 6l-6 6 6 6',right:'M9 6l6 6-6 6',up:'M6 15l6-6 6 6',down:'M6 9l6 6 6-6'};
+const ALT={a:'à',e:'é',i:'î',o:'ô',u:'ù',c:'ç',n:'ñ','.':'?',',':'!'};
+let page='abc',shift=0,sound=true,ac,clip='';
+
+/* soft key press: muffled tap plus a rounded low body, both faded in */
+let out;
+function env(at,len,vol){const g=ac.createGain();g.gain.setValueAtTime(.0001,at);g.gain.exponentialRampToValueAtTime(vol,at+.004);g.gain.exponentialRampToValueAtTime(.0001,at+len);g.connect(out);return g}
+function noise(at,len,cut,vol){
+ const b=ac.createBuffer(1,Math.ceil(ac.sampleRate*len),ac.sampleRate),d=b.getChannelData(0);
+ for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+ const n=ac.createBufferSource(),f=ac.createBiquadFilter();
+ n.buffer=b;f.type='lowpass';f.frequency.value=cut*(.95+Math.random()*.1);f.Q.value=.5;
+ n.connect(f).connect(env(at,len,vol));n.start(at);
+}
+function thock(at,freq,len,vol){
+ const o=ac.createOscillator();
+ o.frequency.setValueAtTime(freq*(.97+Math.random()*.06),at);o.frequency.exponentialRampToValueAtTime(freq*.7,at+len);
+ o.connect(env(at,len,vol));o.start(at);o.stop(at+len);
+}
+function click(kind){
+ if(!sound)return;
+ if(!ac){ac=new AudioContext();out=ac.createGain();out.gain.value=.6;out.connect(ac.destination)}
+ ac.resume();const a=ac.currentTime;
+ const [cut,vol,f,len,body]={key:[1700,.16,210,.05,.16],del:[2400,.14,290,.045,.13],space:[900,.2,130,.09,.26],enter:[1000,.2,105,.12,.28],fn:[1400,.12,240,.045,.11]}[kind];
+ noise(a,len*.7,cut,vol);thock(a,f,len,body);
+}
+function put(x){t.setRangeText(x,t.selectionStart,t.selectionEnd,'end')}
+function erase(){if(t.selectionStart==t.selectionEnd)t.selectionStart=Math.max(0,t.selectionStart-[...t.value.slice(0,t.selectionStart)].slice(-1).join('').length);put('')}
+function move(n){const i=Math.max(0,t.selectionStart+n);t.setSelectionRange(i,i)}
+function line(d){const v=t.value,i=t.selectionStart,start=v.lastIndexOf('\n',i-1)+1,col=i-start;
+ let s=d<0?v.lastIndexOf('\n',start-2)+1:v.indexOf('\n',i)+1;if((d<0&&!start)||(d>0&&!s))return;
+ let e=v.indexOf('\n',s);if(e<0)e=v.length;t.setSelectionRange(Math.min(s+col,e),Math.min(s+col,e))}
+const ACT={
+ shift:()=>{shift=(shift+1)%3;draw()},del:erase,enter:()=>put('\n'),space:()=>put(' '),
+ '?123':()=>{page='sym';draw()},abc:()=>{page='abc';draw()},emoji:()=>{page=page=='emo'?'abc':'emo';draw()},
+ sound:()=>{sound=!sound;draw()},undo:()=>document.execCommand('undo'),
+ clip:()=>{if(t.selectionStart!=t.selectionEnd){clip=t.value.slice(t.selectionStart,t.selectionEnd);move(0)}else put(clip)},
+ left:()=>move(-1),right:()=>move(1),up:()=>line(-1),down:()=>line(1),
+ esc:()=>t.setSelectionRange(t.value.length,t.value.length),tab:()=>put('  '),
+ mic:()=>{}
+};
+function key(k,cls=''){
+ const b=document.createElement('button');b.tabIndex=-1;b.dataset.k=k;b.className=cls;b.setAttribute('aria-label',k);
+ const icon=k=='shift'&&shift==2?'caps':k=='sound'&&!sound?'mute':k;
+ if(P[icon])b.innerHTML='<svg viewBox="0 0 24 24"><path d="'+P[icon]+'"/></svg>';
+ else b.textContent=k=='space'?'HARVIS':shift&&page=='abc'&&k.length==1?k.toUpperCase():k;
+ if(page=='abc'&&ALT[k])b.insertAdjacentHTML('beforeend','<small>'+ALT[k]+'</small>');
+ if((k=='shift'&&shift)||(k=='emoji'&&page=='emo'))b.classList.add('on');
+ return b;
+}
+function row(keys,cls='',map=()=>''){const d=document.createElement('div');d.className='r '+cls;d.append(...keys.map(k=>key(k,map(k))));return d}
+const fn=k=>k=='space'?'sp':k=='enter'?'fn go':k.length>1?'fn':'';
+let drawn='abc';
+function draw(){
+ const rows=[row(['emoji','clip','undo','mic','sound'],'bar'),row(['esc','tab','/','|','~','left','up','down','right'],'term')];
+ if(page=='emo')rows.push(...['😀😂🥹😊😍😎🤔😴','👍👎👏🙏💪👀🤝✌️','🔥✨🎉❤️💯✅❌⚠️','💻📱🐛🚀🛠️📁🔒☕'].map(s=>row([...new Intl.Segmenter().segment(s)].map(x=>x.segment))),row(['abc','space','del'],'',fn));
+ else{
+  const L=page=='abc'?['qwertyuiop','asdfghjkl','zxcvbnm']:['@#$%&-+()=','*"\':;!?_\\','{}[]<>^'];
+  rows.push(row([...'1234567890'],'num'),row([...L[0]]),row([...L[1]]),row(['shift',...L[2],'del'],'',fn),row([page=='abc'?'?123':'abc',',','space','.','enter'],'',fn));
+ }
+ kb.replaceChildren(...rows);
+ if(drawn!=page){drawn=page;rows.slice(2).forEach((x,i)=>x.animate([{opacity:0,transform:'translateY(10px)'},{opacity:1,transform:'none'}],{duration:260,delay:i*28,easing:'cubic-bezier(.2,.9,.25,1)',fill:'backwards'}))}
+}
+let cur,tip,hold,rep,long;
+function release(){clearTimeout(hold);clearInterval(rep);if(tip){const x=tip;tip=null;x.classList.add('out');setTimeout(()=>x.remove(),160)}cur?.classList.remove('down')}
+kb.addEventListener('pointerdown',e=>{
+ e.preventDefault();const b=e.target.closest('button');if(!b)return;
+ release();cur=b;long=false;const k=b.dataset.k;b.classList.add('down');navigator.vibrate?.(8);
+ click(k=='space'?'space':k=='del'?'del':k=='enter'?'enter':k.length>2?'fn':'key');
+ if(ACT[k]){ACT[k]();if(['del','left','right','up','down'].includes(k))hold=setTimeout(()=>rep=setInterval(()=>{ACT[k]();click('del')},60),380);return}
+ const ch=b.firstChild.textContent,r=b.getBoundingClientRect();
+ put(ch);
+ tip=document.createElement('div');tip.className='tip';tip.textContent=ch;tip.style.left=Math.min(innerWidth-30,Math.max(30,r.left+r.width/2))+'px';tip.style.top=r.top-58+'px';document.body.append(tip);
+ /* hold a letter for its accent */
+ if(page=='abc'&&ALT[k])hold=setTimeout(()=>{erase();const a=shift?ALT[k].toUpperCase():ALT[k];put(a);tip.textContent=a;long=true;navigator.vibrate?.(20)},420);
+});
+['pointerup','pointercancel'].forEach(n=>addEventListener(n,()=>{if(!cur)return;const k=cur.dataset.k;release();cur=null;if(shift==1&&!ACT[k]){shift=0;draw()}}));
+draw();t.focus();
+</script>
+</body>
+</html>

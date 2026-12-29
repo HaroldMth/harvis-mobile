@@ -11,9 +11,11 @@ import '../protocol/models.dart';
 import '../protocol/simulator_transport.dart';
 import '../protocol/sse.dart';
 import '../protocol/transport.dart';
+import '../services/deeplink.dart';
 import '../services/platform_services.dart';
 import 'profiles.dart';
 import 'settings.dart';
+import 'turn_presenter.dart';
 
 enum ConnectionPhase { booting, unpaired, connecting, ready, offline, protocolMismatch, revoked, tlsMismatch, failure }
 
@@ -126,6 +128,7 @@ Strict placement & safety rules:
   String? lastTtsImportStatus;
   final Map<String, bool> _syncedMobileVoiceMode = {};
   Timer? _mediaNotificationTimer;
+  Timer? _mediaBackgroundDebounce;
   bool _mediaPollBusy = false;
   String? _mediaNotifSignature;
 
@@ -393,9 +396,15 @@ Strict placement & safety rules:
   final Map<String, List<PromptFile>> _offlineFiles = {};
 
   /// Coalesces token deltas into at most one rebuild per 60 ms.
+  final Map<String, int> _messagesVersion = {};
+  final Map<String, ({int version, String liveText, String liveReasoning, bool running, int? startedAt, List<TimelineTurn> turns})> _turnsCache = {};
+  void _bumpMessages(String sessionId) {
+    _messagesVersion[sessionId] = (_messagesVersion[sessionId] ?? 0) + 1;
+  }
+
   void _notifySoon() {
     if (_streamTimer?.isActive ?? false) return;
-    _streamTimer = Timer(const Duration(milliseconds: 60), _notify);
+    _streamTimer = Timer(const Duration(milliseconds: 110), _notify);
   }
   final Set<String> _dirtySessions = {};
   bool _disposed = false;
@@ -450,6 +459,15 @@ Strict placement & safety rules:
   void setAppForeground(bool fg) {
     final was = appInForeground;
     appInForeground = fg;
+    // The desktop media notification/island exists only while the app is in the
+    // background. Going to the background is debounced so a pulled-down shade or
+    // a permission dialog (which only make the app "inactive") do not flash it.
+    _mediaBackgroundDebounce?.cancel();
+    if (fg) {
+      _syncMediaNotification();
+    } else {
+      _mediaBackgroundDebounce = Timer(const Duration(milliseconds: 500), _syncMediaNotification);
+    }
     if (fg && !was && phase == ConnectionPhase.ready && _transport != null) unawaited(catchUpSync());
   }
 
@@ -478,6 +496,11 @@ Strict placement & safety rules:
     }).catchError((_) {});
     unawaited(_servicesInitFuture!);
     profiles = await profileStore.load();
+    if (DeepLinkService.pending.value != null) {
+      phase = ConnectionPhase.unpaired;
+      _notify();
+      return;
+    }
     if (profiles.isEmpty) {
       phase = ConnectionPhase.unpaired;
       _notify();
@@ -638,7 +661,7 @@ Strict placement & safety rules:
 
   /// Starts or stops the ongoing desktop media notification.
   void _syncMediaNotification() {
-    final on = settings.mediaNotification && settings.notificationsEnabled && companion != null;
+    final on = settings.mediaNotification && companion != null && !appInForeground;
     if (!on) {
       _mediaNotificationTimer?.cancel();
       _mediaNotificationTimer = null;
@@ -654,7 +677,7 @@ Strict placement & safety rules:
   Future<void> _pollMediaNotification({bool force = false}) async {
     final comp = companion;
     if (_mediaPollBusy || comp == null) return;
-    if (!settings.mediaNotification || !settings.notificationsEnabled) return;
+    if (!settings.mediaNotification || appInForeground) return;
     _mediaPollBusy = true;
     try {
       final media = await comp.media();
@@ -662,8 +685,10 @@ Strict placement & safety rules:
       if (!force && sig == _mediaNotifSignature) return;
       _mediaNotifSignature = sig;
       await services.showMediaNotification(media: media, profileId: profile?.id ?? '');
-    } catch (_) {
-      // Ignore transient errors and keep the last notification.
+    } catch (e) {
+      // Transient network errors keep the last notification; log so a real
+      // failure is visible in logcat instead of silent.
+      debugPrint('media poll failed: $e');
     } finally {
       _mediaPollBusy = false;
     }
@@ -673,13 +698,17 @@ Strict placement & safety rules:
     final comp = companion;
     if (comp == null) return;
     try {
-      if (action == 'seek') {
+      if (action == 'refresh') {
+        // Refresh only; never forwarded to the desktop as a player action.
+      } else if (action == 'seek') {
         final pos = seekTo?.inMilliseconds;
         if (pos != null) await comp.seekMedia(pos);
       } else {
         await comp.mediaAction(action);
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('media action $action failed: $e');
+    }
     _mediaNotifSignature = null;
     await _pollMediaNotification(force: true);
   }
@@ -694,6 +723,7 @@ Strict placement & safety rules:
     _reconnector?.stop();
     _refetchTimer?.cancel();
     _mediaNotificationTimer?.cancel();
+    _mediaBackgroundDebounce?.cancel();
     _streamTimer?.cancel();
     _cacheTimer?.cancel();
     _transport?.dispose();
@@ -1095,6 +1125,7 @@ Strict placement & safety rules:
         final raw = prefs.getString(_messagesCacheKey(id));
         if (raw != null && (_messages[id] == null || _messages[id]!.isEmpty)) {
           _messages[id] = (jsonDecode(raw) as List).map((e) => SessionMessage.fromJson(asMap(e))).toList();
+          _bumpMessages(id);
           _notify();
         }
       } catch (_) {}
@@ -1192,15 +1223,18 @@ Strict placement & safety rules:
     } catch (_) {}
   }
 
-  Future<void> refreshActiveSession() async {
+  Future<void> refreshActiveSession({bool silent = false}) async {
     final id = activeSessionId;
     final t = _transport;
     if (id == null || t == null) return;
-    _messagesLoading[id] = true;
-    _notify();
+    if (!silent && (_messages[id] == null || _messages[id]!.isEmpty)) {
+      _messagesLoading[id] = true;
+      _notify();
+    }
     try {
       final msgs = await t.messages(id, limit: 200, order: 'desc');
       _messages[id] = msgs.reversed.toList();
+      _bumpMessages(id);
       _messagesLoading[id] = false;
       try {
         if (activeSessionId != id) return;
@@ -1370,9 +1404,10 @@ Strict placement & safety rules:
         }
         break;
       case 'session.tool.input.started':
-      case 'session.tool.input.delta':
       case 'session.tool.input.ended':
         if (sid != null) _scheduleRefetch(sid);
+        break;
+      case 'session.tool.input.delta':
         break;
       case 'session.tool.called':
         if (sid != null) {
@@ -1484,11 +1519,11 @@ Strict placement & safety rules:
   void _scheduleRefetch(String sessionId) {
     _dirtySessions.add(sessionId);
     if (_refetchTimer?.isActive ?? false) return;
-    _refetchTimer = Timer(const Duration(milliseconds: 400), () {
+    _refetchTimer = Timer(const Duration(milliseconds: 900), () {
       final dirty = _dirtySessions.toList();
       _dirtySessions.clear();
       for (final id in dirty) {
-        if (id == activeSessionId) refreshActiveSession();
+        if (id == activeSessionId) refreshActiveSession(silent: true);
       }
     });
   }
@@ -1516,7 +1551,7 @@ Strict placement & safety rules:
     }
     _notify();
     if (sid == activeSessionId) {
-      await refreshActiveSession();
+      await refreshActiveSession(silent: true);
     } else {
       await refreshSessions();
     }
@@ -1524,8 +1559,39 @@ Strict placement & safety rules:
       _liveText.remove(sid);
       _liveReasoning.remove(sid);
       _liveAssistantId.remove(sid);
+      _bumpMessages(sid);
       _notify();
     }
+  }
+
+  /// Cached turn-grouped view over [messagesFor] for smooth scrolling and
+  /// zero per-token layout thrashing on older turns.
+  List<TimelineTurn> turnsFor(String sessionId) {
+    final version = _messagesVersion[sessionId] ?? 0;
+    final liveText = _liveText[sessionId] ?? '';
+    final liveReasoning = _liveReasoning[sessionId] ?? '';
+    final running = runningSessions.contains(sessionId);
+    final startedAt = turnStartedAt[sessionId];
+    final cached = _turnsCache[sessionId];
+    if (cached != null &&
+        cached.version == version &&
+        cached.liveText == liveText &&
+        cached.liveReasoning == liveReasoning &&
+        cached.running == running &&
+        cached.startedAt == startedAt) {
+      return cached.turns;
+    }
+    final msgs = messagesFor(sessionId);
+    final turns = TurnPresenter.group(msgs, sessionRunning: running, turnStartedAt: startedAt);
+    _turnsCache[sessionId] = (
+      version: version,
+      liveText: liveText,
+      liveReasoning: liveReasoning,
+      running: running,
+      startedAt: startedAt,
+      turns: turns,
+    );
+    return turns;
   }
 
   List<SessionMessage> messagesFor(String sessionId) {
@@ -1739,6 +1805,7 @@ Strict placement & safety rules:
     final optimistic = SessionMessage(id: localId, type: 'user', created: DateTime.now().millisecondsSinceEpoch, text: body, files: files);
     _optimisticIds.add(localId);
     _messages.putIfAbsent(sid, () => []).add(optimistic);
+    _bumpMessages(sid);
     sendStatus[sid] = 'sending';
     _notify();
     try {
@@ -1750,6 +1817,7 @@ Strict placement & safety rules:
         final i = list.indexWhere((m) => m.id == localId);
         if (i >= 0) {
           list[i] = SessionMessage(id: item.id, type: 'user', created: item.created > 0 ? item.created : optimistic.created, text: body, files: files);
+          _bumpMessages(sid);
         }
       }
       sendStatus[sid] = 'delivered';

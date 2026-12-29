@@ -1,0 +1,605 @@
+diff --git a/lib/main.dart b/lib/main.dart
+index 5a9a5e9..c4dc869 100644
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -1,4 +1,5 @@
+ import 'dart:async';
++import 'dart:ui' show PlatformDispatcher;
+ 
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+@@ -15,6 +16,10 @@ Future<void> main() async {
+   FlutterError.onError = (details) {
+     FlutterError.presentError(details);
+   };
++  PlatformDispatcher.instance.onError = (error, stack) {
++    debugPrint('Unhandled async error: $error');
++    return true;
++  };
+   ErrorWidget.builder = (details) => RecoverableBuildError(details: details);
+   final settings = await AppSettings.load();
+   final controller = HarvController(settings: settings, profileStore: SecureProfileStore());
+diff --git a/lib/protocol/companion.dart b/lib/protocol/companion.dart
+index 992e404..fd7fa30 100644
+--- a/lib/protocol/companion.dart
++++ b/lib/protocol/companion.dart
+@@ -109,8 +109,8 @@ class HarvCompanionClient {
+         req.contentLength = bytes.length;
+         req.add(bytes);
+       }
+-      final resp = await req.close();
+-      final text = await utf8.decoder.bind(resp).join();
++      final resp = await req.close().timeout(const Duration(seconds: 20));
++      final text = await utf8.decoder.bind(resp).join().timeout(const Duration(seconds: 30));
+       if (resp.statusCode == 401 || resp.statusCode == 403) throw TransportException.unauthorized('Companion token rejected');
+       if (resp.statusCode < 200 || resp.statusCode >= 300) {
+         throw TransportException.server('Companion error ${resp.statusCode}: $text', resp.statusCode);
+diff --git a/lib/protocol/http_transport.dart b/lib/protocol/http_transport.dart
+index 784c544..b0fc4d4 100644
+--- a/lib/protocol/http_transport.dart
++++ b/lib/protocol/http_transport.dart
+@@ -113,7 +113,7 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
+       return await _request(method, path, query: _loc(directory, extra), body: body, headers: headers, raw: raw);
+     } on TransportException catch (e) {
+       final dir = directory?.trim() ?? '';
+-      if (dir.isEmpty || e.isNetwork || e.isUnauthorized) rethrow;
++      if (method != 'GET' || dir.isEmpty || e.isNetwork || e.isUnauthorized) rethrow;
+       return _request(method, path, query: extra, body: body, headers: headers, raw: raw);
+     }
+   }
+@@ -146,7 +146,7 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
+         req.contentLength = bytes.length;
+         req.add(bytes);
+       }
+-      final resp = await req.close();
++      final resp = await req.close().timeout(const Duration(seconds: 30));
+       final status = resp.statusCode;
+       if (raw && status >= 200 && status < 300) {
+         final builder = BytesBuilder(copy: false);
+@@ -156,7 +156,7 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
+         final bytes = builder.takeBytes();
+         return _Resp(status, null, text: utf8.decode(bytes, allowMalformed: true), bytes: bytes);
+       }
+-      final text = await utf8.decoder.bind(resp).join();
++      final text = await utf8.decoder.bind(resp).join().timeout(const Duration(seconds: 60));
+       dynamic decoded;
+       if (text.isNotEmpty) {
+         try {
+@@ -267,7 +267,7 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
+       req.headers.set(HttpHeaders.authorizationHeader, _basic);
+       req.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+       req.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+-      resp = await req.close();
++      resp = await req.close().timeout(const Duration(seconds: 20));
+     } on TransportException {
+       rethrow;
+     } catch (e) {
+@@ -741,13 +741,22 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
+       headers['origin'] = base.origin;
+     }
+     try {
+-      final ws = await WebSocket.connect(wsUri.toString(), headers: headers);
++      HttpClient? pinned;
++      if (pinnedFingerprint != null && pinnedFingerprint!.isNotEmpty) {
++        pinned = HttpClient()..badCertificateCallback = (cert, host, port) => certFingerprint(cert.der) == pinnedFingerprint;
++      }
++      final ws = await WebSocket.connect(wsUri.toString(), headers: headers, customClient: pinned).timeout(const Duration(seconds: 15));
++      ws.pingInterval = const Duration(seconds: 20);
+       return _WebSocketTerminalSocket(this, id, ws, directory: directory);
+     } on WebSocketException catch (e) {
+       if (e.message.contains('404')) throw const TransportException('PTY not found', TransportErrorKind.notFound, status: 404);
+       // A refused upgrade (403/401) surfaces without a status code. Treat it
+       // as unauthorized so connectPty retries with a single-use ticket.
+       throw TransportException.unauthorized();
++    } on HandshakeException catch (e) {
++      throw TransportException.network('TLS handshake failed: ${e.message}');
++    } on TimeoutException {
++      throw TransportException.network('Terminal connection timed out');
+     } on SocketException catch (e) {
+       throw TransportException.network(e.message);
+     }
+@@ -768,6 +777,9 @@ class _WebSocketTerminalSocket implements TerminalSocket {
+   final String? directory;
+   final StreamController<String> _out = StreamController<String>.broadcast();
+   late final StreamSubscription<dynamic> _sub;
++  late final ByteConversionSink _utf8 = const Utf8Decoder(allowMalformed: true).startChunkedConversion(_StrSink((s) {
++    if (!_out.isClosed && s.isNotEmpty) _out.add(s);
++  }));
+ 
+   _WebSocketTerminalSocket(this.transport, this.id, this.ws, {this.directory}) {
+     _sub = ws.listen(
+@@ -776,7 +788,7 @@ class _WebSocketTerminalSocket implements TerminalSocket {
+           _out.add(data);
+         } else if (data is List<int>) {
+           if (data.isNotEmpty && data.first == 0) return; // meta control frame {cursor}
+-          _out.add(utf8.decode(data, allowMalformed: true));
++          _utf8.add(data);
+         }
+       },
+       onError: (Object e) {
+@@ -816,3 +828,12 @@ class _WebSocketTerminalSocket implements TerminalSocket {
+     if (!_out.isClosed) await _out.close();
+   }
+ }
++
++class _StrSink implements Sink<String> {
++  final void Function(String) _f;
++  _StrSink(this._f);
++  @override
++  void add(String data) => _f(data);
++  @override
++  void close() {}
++}
+diff --git a/lib/services/platform_services.dart b/lib/services/platform_services.dart
+index 4d1000e..5ccd2dc 100644
+--- a/lib/services/platform_services.dart
++++ b/lib/services/platform_services.dart
+@@ -36,6 +36,8 @@ class DeviceServices implements PlatformServices {
+   final ValueNotifier<bool> _speaking = ValueNotifier<bool>(false);
+   bool _notificationsReady = false;
+   bool _speechInitialized = false;
++  void Function(String)? _statusCb;
++  void Function(String)? _errorCb;
+ 
+   static const AndroidNotificationChannel _channel = AndroidNotificationChannel(
+     'harvis_events',
+@@ -94,7 +96,9 @@ class DeviceServices implements PlatformServices {
+     try {
+       await _tts.stop();
+       _speaking.value = true;
+-      final res = await _tts.speak(text);
++      var clean = text.replaceAll(RegExp(r'```[\s\S]*?```'), ' code block. ').replaceAll(RegExp(r'[*_`#>|]+'), '');
++      if (clean.length > 3800) clean = clean.substring(0, 3800);
++      final res = await _tts.speak(clean);
+       if (res != 1) _speaking.value = false;
+     } catch (_) {
+       _speaking.value = false;
+@@ -174,10 +178,12 @@ class DeviceServices implements PlatformServices {
+     try {
+       final micOk = await requestMic();
+       if (!micOk) return false;
++      _statusCb = onStatus;
++      _errorCb = onError;
+       if (!_speechInitialized) {
+         _speechInitialized = await _speech.initialize(
+-          onStatus: (s) => onStatus?.call(s),
+-          onError: (e) => onError?.call(e.errorMsg),
++          onStatus: (s) => _statusCb?.call(s),
++          onError: (e) => _errorCb?.call(e.errorMsg),
+         );
+       }
+       if (!_speechInitialized) return false;
+diff --git a/lib/state/controller.dart b/lib/state/controller.dart
+index 0990121..9e72bbd 100644
+--- a/lib/state/controller.dart
++++ b/lib/state/controller.dart
+@@ -201,6 +201,20 @@ class HarvController extends ChangeNotifier {
+ 
+   Timer? _refetchTimer;
+   Timer? _streamTimer;
++  Timer? _cacheTimer;
++  final Set<String> _cacheDirty = {};
++  final Map<String, int> _progressAt = {};
++  void _scheduleCache(String id) {
++    _cacheDirty.add(id);
++    _cacheTimer?.cancel();
++    _cacheTimer = Timer(const Duration(seconds: 3), () {
++      final ids = _cacheDirty.toList();
++      _cacheDirty.clear();
++      for (final i in ids) {
++        _cacheMessages(i);
++      }
++    });
++  }
+   // Attachments of prompts queued offline (kept in memory only).
+   final Map<String, List<PromptFile>> _offlineFiles = {};
+ 
+@@ -260,7 +274,9 @@ class HarvController extends ChangeNotifier {
+   }
+ 
+   void setAppForeground(bool fg) {
++    final was = appInForeground;
+     appInForeground = fg;
++    if (fg && !was && phase == ConnectionPhase.ready && _transport != null) unawaited(catchUpSync());
+   }
+ 
+   void useOfflineCache() {
+@@ -443,6 +459,7 @@ class HarvController extends ChangeNotifier {
+     _reconnector?.stop();
+     _refetchTimer?.cancel();
+     _streamTimer?.cancel();
++    _cacheTimer?.cancel();
+     _transport?.dispose();
+     companion?.dispose();
+     super.dispose();
+@@ -972,7 +989,7 @@ class HarvController extends ChangeNotifier {
+           contextUsage = ContextUsage.fromSession(s, limit: limit);
+         }
+       }
+-      _cacheMessages(id);
++      _scheduleCache(id);
+       _notify();
+     } on TransportException catch (e) {
+       _messagesLoading[id] = false;
+@@ -1131,7 +1148,11 @@ class HarvController extends ChangeNotifier {
+         if (sid != null) {
+           final chunk = '${e.data['output'] ?? e.data['delta'] ?? e.data['message'] ?? ''}';
+           if (chunk.isNotEmpty) _writeAgentLog(sid, chunk);
+-          _scheduleRefetch(sid);
++          final nowMs = DateTime.now().millisecondsSinceEpoch;
++          if (nowMs - (_progressAt[sid] ?? 0) > 1500) {
++            _progressAt[sid] = nowMs;
++            _scheduleRefetch(sid);
++          }
+         }
+         break;
+       case 'session.tool.success':
+diff --git a/lib/ui/chat.dart b/lib/ui/chat.dart
+index a978731..2174889 100644
+--- a/lib/ui/chat.dart
++++ b/lib/ui/chat.dart
+@@ -772,6 +772,7 @@ class _ChatPaneState extends State<ChatPane> {
+                             if (shouldShow != _showJumpDown && mounted) {
+                               setState(() => _showJumpDown = shouldShow);
+                             }
++                            if (dist < 40) _userScrolledUp = false;
+                             if (n is UserScrollNotification) {
+                               _userScrolledUp = n.direction == ScrollDirection.idle ? _userScrolledUp : (dist > 140);
+                             }
+@@ -816,7 +817,10 @@ class _ChatPaneState extends State<ChatPane> {
+                       elevation: 2,
+                       child: InkWell(
+                         customBorder: const CircleBorder(),
+-                        onTap: () => _maybeScroll(true),
++                        onTap: () {
++                          _userScrolledUp = false;
++                          _maybeScroll(true);
++                        },
+                         child: SizedBox(width: 40, height: 40, child: Icon(Icons.arrow_downward_rounded, size: 20, color: colors.text)),
+                       ),
+                     ),
+@@ -848,7 +852,7 @@ class _ChatPaneState extends State<ChatPane> {
+ 
+     return Stack(
+       children: [
+-        IgnorePointer(ignoring: showHome, child: chatView),
++        Offstage(offstage: showHome, child: chatView),
+         AnimatedSwitcher(
+           duration: const Duration(milliseconds: 240),
+           switchInCurve: Curves.easeOutCubic,
+@@ -1479,7 +1483,8 @@ class _ComposerState extends State<_Composer> {
+   @override
+   void dispose() {
+     _shell?.keyboardDismiss.removeListener(_onKbDismiss);
+-    _shell?.setBuiltinKeyboardOpen(false);
++    final shellRef = _shell;
++    WidgetsBinding.instance.addPostFrameCallback((_) => shellRef?.setBuiltinKeyboardOpen(false));
+     _text.removeListener(_onTextChanged);
+     _focus.removeListener(_onFocusChanged);
+     _controller?.settings.setDraft(widget.sessionId, _text.text);
+@@ -1553,7 +1558,11 @@ class _ComposerState extends State<_Composer> {
+       final name = cmdMatch.group(1)!;
+       final args = cmdMatch.group(2) ?? '';
+       _text.clear();
+-      await c.sendCommand(name, args);
++      try {
++        await c.sendCommand(name, args);
++      } catch (e) {
++        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Send failed: $e'), behavior: SnackBarBehavior.floating));
++      }
+     } else {
+       var body = raw;
+       var delivery = _delivery;
+@@ -1567,7 +1576,11 @@ class _ComposerState extends State<_Composer> {
+         _attachments = [];
+         _mentions = [];
+       });
+-      await c.sendPrompt(body, files: files, sessionId: widget.sessionId, deliveryOverride: delivery);
++      try {
++        await c.sendPrompt(body, files: files, sessionId: widget.sessionId, deliveryOverride: delivery);
++      } catch (e) {
++        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Send failed: $e'), behavior: SnackBarBehavior.floating));
++      }
+     }
+     if (mounted) setState(() => _sending = false);
+   }
+@@ -1666,13 +1679,13 @@ class _ComposerState extends State<_Composer> {
+           final base = _text.text.trimRight();
+           final next = base.isEmpty ? txt.trim() : '$base ${txt.trim()}';
+           _text.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: next.length));
+-          setState(() => _attachments.removeAt(index));
++          setState(() => _attachments.remove(f));
+           return;
+         }
+       } catch (_) {}
+     }
+     if (!mounted) return;
+-    setState(() => _attachments.removeAt(index));
++    setState(() => _attachments.remove(f));
+     await c.sendPrompt('Transcribe this voice note and answer it.', files: [f], sessionId: widget.sessionId);
+   }
+ 
+diff --git a/lib/ui/desktop.dart b/lib/ui/desktop.dart
+index f95f6db..bbde1e4 100644
+--- a/lib/ui/desktop.dart
++++ b/lib/ui/desktop.dart
+@@ -102,6 +102,8 @@ class _DesktopPageState extends State<DesktopPage> {
+         final frame = await codec.getNextFrame();
+         _shotW = frame.image.width;
+         _shotH = frame.image.height;
++        frame.image.dispose();
++        codec.dispose();
+       } catch (_) {}
+       setState(() {
+         _screenshot = data;
+diff --git a/lib/ui/files.dart b/lib/ui/files.dart
+index dd9aa6e..2a3049f 100644
+--- a/lib/ui/files.dart
++++ b/lib/ui/files.dart
+@@ -33,6 +33,7 @@ class _FilesPageState extends State<FilesPage> {
+   List<FsEntry> _findResults = [];
+   bool _searching = false;
+   bool _showHidden = false;
++  int _listSeq = 0;
+   final Set<String> _selected = {};
+ 
+   @override
+@@ -66,8 +67,7 @@ class _FilesPageState extends State<FilesPage> {
+           (d) =>
+               d.file == file ||
+               file.endsWith('/${d.file}') ||
+-              d.file.endsWith('/$file') ||
+-              d.file.endsWith(file.split('/').last),
++              d.file.endsWith('/$file'),
+         )
+         .toList();
+     if (match.isEmpty) return;
+@@ -83,6 +83,7 @@ class _FilesPageState extends State<FilesPage> {
+     final c = AppScope.read(context);
+     final t = c.transport;
+     if (t == null) return;
++    final seq = ++_listSeq;
+     var clean = path.trim();
+     while (clean.length > 1 && clean.endsWith('/')) {
+       clean = clean.substring(0, clean.length - 1);
+@@ -95,7 +96,7 @@ class _FilesPageState extends State<FilesPage> {
+     for (var attempt = 0; attempt < 2; attempt++) {
+       try {
+         final entries = await t.listFs(clean, directory: c.workspace);
+-        if (!mounted) return;
++        if (!mounted || seq != _listSeq) return;
+         setState(() {
+           _path = clean;
+           _entries = entries;
+@@ -171,7 +172,7 @@ class _FilesPageState extends State<FilesPage> {
+     try {
+       final res = await FilePicker.platform.pickFiles(
+         allowMultiple: true,
+-        withData: true,
++        withData: false,
+       );
+       if (res == null || res.files.isEmpty) return;
+       var ok = 0;
+@@ -1137,13 +1138,14 @@ _Loaded _classify(Uint8List bytes, String name) {
+   final dot = name.lastIndexOf('.');
+   final ext = dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
+   if (_imageExts.contains(ext)) return _Loaded(bytes, _ViewKind.image, null);
++  if (bytes.length > 2 * 1024 * 1024) return _Loaded(bytes, _ViewKind.binary, null);
+   if (_binaryExts.contains(ext) || bytes.contains(0))
+     return _Loaded(bytes, _ViewKind.binary, null);
+-  return _Loaded(
+-    bytes,
+-    _ViewKind.text,
+-    utf8.decode(bytes, allowMalformed: true),
+-  );
++  try {
++    return _Loaded(bytes, _ViewKind.text, utf8.decode(bytes));
++  } on FormatException {
++    return _Loaded(bytes, _ViewKind.binary, null);
++  }
+ }
+ 
+ /// Opens one or more files. Text is rendered lazily, images are decoded from
+@@ -1185,6 +1187,9 @@ class _FileViewerPageState extends State<FileViewerPage> {
+   bool _saving = false;
+   bool _preview = true;
+   final TextEditingController _editor = TextEditingController();
++  String? _lastText;
++  List<String> _lastLines = const [];
++  int _lastMax = 0;
+ 
+   @override
+   void dispose() {
+@@ -1293,7 +1298,7 @@ class _FileViewerPageState extends State<FileViewerPage> {
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final c = AppScope.of(context);
++    final c = AppScope.read(context);
+     final colors = context.colors;
+     final path = _curPath;
+     final l = _ready[path];
+@@ -1489,11 +1494,16 @@ class _FileViewerPageState extends State<FileViewerPage> {
+ 
+   Widget _textView(BuildContext context, String text) {
+     final colors = context.colors;
+-    final lines = text.split('\n');
+-    var maxLen = 0;
+-    for (final line in lines) {
+-      if (line.length > maxLen) maxLen = line.length;
++    if (!identical(text, _lastText)) {
++      _lastText = text;
++      _lastLines = text.split('\n');
++      _lastMax = 0;
++      for (final line in _lastLines) {
++        if (line.length > _lastMax) _lastMax = line.length;
++      }
+     }
++    final lines = _lastLines;
++    var maxLen = _lastMax;
+     if (maxLen > _maxRenderedLine) maxLen = _maxRenderedLine;
+     // Fixed content width keeps long lines scrollable instead of wrapping or overflowing.
+     final width = 54 + 10 + maxLen * 8.0 + 20;
+diff --git a/lib/ui/terminal.dart b/lib/ui/terminal.dart
+index 34c2dac..8ac2602 100644
+--- a/lib/ui/terminal.dart
++++ b/lib/ui/terminal.dart
+@@ -191,8 +191,10 @@ class _TerminalPageState extends State<TerminalPage> {
+     terminal.onOutput = (data) {
+       tab.socket?.send(data);
+     };
++    Timer? resizeTimer;
+     terminal.onResize = (w, h, pw, ph) {
+-      tab.socket?.resize(h, w);
++      resizeTimer?.cancel();
++      resizeTimer = Timer(const Duration(milliseconds: 200), () => tab.socket?.resize(h, w));
+     };
+     terminal.onTitleChange = (title) {
+       if (mounted && title.isNotEmpty) setState(() => tab.title = title);
+@@ -228,7 +230,10 @@ class _TerminalPageState extends State<TerminalPage> {
+         title: title ?? fallbackTitle,
+       );
+       final tab = _newTabObject(pty.id, pty.title.isEmpty ? fallbackTitle : pty.title);
+-      final sock = await t.connectPty(pty.id, rows: 30, cols: 100, directory: effectiveCwd);
++      final sock = await t.connectPty(pty.id, rows: 30, cols: 100, directory: effectiveCwd).catchError((Object e) {
++        t.deletePty(pty.id, directory: effectiveCwd).catchError((_) {});
++        throw e;
++      });
+       _wire(tab, sock, t);
+       if (!mounted) return;
+       setState(() {
+@@ -329,12 +334,12 @@ class _TerminalPageState extends State<TerminalPage> {
+     if (query.isNotEmpty) {
+       final lines = terminal.lines;
+       final count = lines.length;
+-      for (var i = 0; i < count; i++) {
++      for (var i = 0; i < count && _matches < 500; i++) {
+         final line = lines[i];
+         final text = line.getText();
+         if (text.isEmpty) continue;
+         var from = text.toLowerCase().indexOf(query.toLowerCase());
+-        while (from >= 0) {
++        while (from >= 0 && _matches < 500) {
+           try {
+             final p1 = CellAnchor(from, owner: line);
+             final p2 = CellAnchor(from + query.length, owner: line);
+diff --git a/lib/ui/timeline.dart b/lib/ui/timeline.dart
+index f17f496..0e9b632 100644
+--- a/lib/ui/timeline.dart
++++ b/lib/ui/timeline.dart
+@@ -528,7 +528,8 @@ class _ReasoningBlockState extends State<ReasoningBlock> {
+     final c = context.colors;
+     final started = widget.startedAt;
+     final elapsed = started == null ? null : (DateTime.now().millisecondsSinceEpoch - started) / 1000.0;
+-    final preview = widget.text.trim().replaceAll(RegExp(r'\s+'), ' ');
++    final head = widget.text.trimLeft();
++    final preview = (head.length > 300 ? head.substring(0, 300) : head).replaceAll(RegExp(r'\s+'), ' ').trim();
+     return Container(
+       margin: const EdgeInsets.only(bottom: 8, top: 2),
+       decoration: BoxDecoration(color: c.surfaceRaised.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(10), border: Border.all(color: c.border)),
+@@ -583,6 +584,16 @@ class ToolCard extends StatefulWidget {
+ class _ToolCardState extends State<ToolCard> {
+   bool _wrap = false;
+   bool _expanded = false;
++  ToolState? _memoFor;
++  String _memoOut = '';
++  String? _memoImg;
++
++  void _memo(ToolState? st) {
++    if (identical(st, _memoFor)) return;
++    _memoFor = st;
++    _memoOut = stripAnsi(st?.outputText ?? '').trim();
++    _memoImg = st?.imageDataUrl;
++  }
+ 
+   ContentPart get part => widget.part;
+   bool get live => widget.live;
+@@ -644,17 +655,18 @@ class _ToolCardState extends State<ToolCard> {
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final c = AppScope.of(context);
++    final c = AppScope.read(context);
+     final colors = context.colors;
+     final st = part.toolState;
++    _memo(st);
+     final (icon, subtitle) = _describe();
+     final running = st?.isRunning ?? false;
+     final error = st?.isError ?? false;
+     final completed = st?.isCompleted ?? false;
+-    final out = stripAnsi(st?.outputText ?? '').trim();
++    final out = _memoOut;
+     final patch = _diffPatch();
+     final file = _fileOf();
+-    final imageUrl = st?.imageDataUrl;
++    final imageUrl = _memoImg;
+     final isShell = (part.name ?? '').toLowerCase() == 'bash' || (part.name ?? '').toLowerCase() == 'shell';
+     final isSub = (part.name ?? '').toLowerCase() == 'task' || (part.name ?? '').toLowerCase() == 'subagent' || (part.name ?? '').toLowerCase() == 'agent';
+     final additions = (st?.metadata['additions'] as num?)?.toInt() ?? (patch == null ? 0 : RegExp(r'^\+', multiLine: true).allMatches(patch).length);
+@@ -722,7 +734,7 @@ class _ToolCardState extends State<ToolCard> {
+       ),
+     );
+ 
+-    final showDetails = _expanded || live || error || (patch != null && patch.trim().isNotEmpty);
++    final showDetails = _expanded || live || error;
+ 
+     return Container(
+       margin: const EdgeInsets.only(bottom: 8),
+@@ -872,12 +884,20 @@ class _ShellMessage extends StatefulWidget {
+ 
+ class _ShellMessageState extends State<_ShellMessage> {
+   bool _wrap = false;
++  String? _rawFor;
++  String _outMemo = '';
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final c = AppScope.of(context);
++    final c = AppScope.read(context);
+     final colors = context.colors;
+-    final out = stripAnsi(widget.message.shellOutput ?? '');
++    final raw = widget.message.shellOutput ?? '';
++    if (!identical(raw, _rawFor)) {
++      _rawFor = raw;
++      _outMemo = stripAnsi(raw);
++    }
++    final out = _outMemo;
++    final shown = out.length > 20000 ? out.substring(out.length - 20000) : out;
+     final running = widget.message.shellStatus == 'running';
+     final sid = widget.sessionId ?? c.activeSessionId;
+     return Container(
+@@ -912,10 +932,10 @@ class _ShellMessageState extends State<_ShellMessage> {
+               child: SingleChildScrollView(
+                 padding: const EdgeInsets.all(10),
+                 child: _wrap
+-                    ? SelectableText(out, style: monoStyle(context, size: 11.5, color: colors.textMuted, height: 1.4))
++                    ? SelectableText(shown, style: monoStyle(context, size: 11.5, color: colors.textMuted, height: 1.4))
+                     : SingleChildScrollView(
+                         scrollDirection: Axis.horizontal,
+-                        child: SelectableText(out, style: monoStyle(context, size: 11.5, color: colors.textMuted, height: 1.4)),
++                        child: SelectableText(shown, style: monoStyle(context, size: 11.5, color: colors.textMuted, height: 1.4)),
+                       ),
+               ),
+             ),
+diff --git a/lib/ui/widgets.dart b/lib/ui/widgets.dart
+index dca4488..29ff1c7 100644
+--- a/lib/ui/widgets.dart
++++ b/lib/ui/widgets.dart
+@@ -345,7 +345,7 @@ class FullscreenCodePage extends StatelessWidget {
+ class MarkdownBlock extends StatelessWidget {
+   final String data;
+   final bool selectable;
+-  const MarkdownBlock(this.data, {super.key, this.selectable = true});
++  const MarkdownBlock(this.data, {super.key, this.selectable = false});
+ 
+   static final _boxChars = RegExp(r'[┌┐└┘├┤┬┴┼─│╔╗╚╝╠╣╦╩╬═║█▓▒░▄▀■▲▼◄►]');
+   static final _asciiArtLine = RegExp(r'^\s*(?:[+|/\\][-=+*|/\\\s]{3,}|.*-->.*|.*<--.*|\s{2,}[-=]{4,})\s*$');
+@@ -658,7 +658,7 @@ class PinchableImage extends StatelessWidget {
+       borderRadius: BorderRadius.circular(10),
+       child: Container(
+         color: c.codeBackground,
+-        child: Image.memory(data, fit: BoxFit.contain, filterQuality: FilterQuality.medium, gaplessPlayback: true),
++        child: Image.memory(data, cacheWidth: 900, fit: BoxFit.contain, filterQuality: FilterQuality.medium, gaplessPlayback: true),
+       ),
+     );
+   }

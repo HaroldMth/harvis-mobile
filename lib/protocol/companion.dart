@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'mjpeg.dart';
+import 'attachments.dart';
 import 'models.dart';
 import 'http_transport.dart';
 import 'transport.dart';
@@ -41,6 +43,32 @@ class CompanionStats {
         hostname: '${j['hostname'] ?? ''}',
         uptimeHours: (j['uptime_hours'] as num?)?.toDouble() ?? 0,
         load1: (j['load1'] as num?)?.toDouble() ?? 0,
+      );
+}
+
+/// Whether the desktop can stream its screen and take live input.
+class RemoteDesktopStatus {
+  final bool available;
+  final bool connected;
+  final bool streaming;
+  final int width;
+  final int height;
+  final String error;
+  const RemoteDesktopStatus({
+    this.available = false,
+    this.connected = false,
+    this.streaming = false,
+    this.width = 0,
+    this.height = 0,
+    this.error = '',
+  });
+  factory RemoteDesktopStatus.fromJson(Map<String, dynamic> j) => RemoteDesktopStatus(
+        available: j['available'] == true,
+        connected: j['connected'] == true,
+        streaming: j['streaming'] == true,
+        width: (j['width'] as num?)?.toInt() ?? 0,
+        height: (j['height'] as num?)?.toInt() ?? 0,
+        error: '${j['error'] ?? ''}',
       );
 }
 
@@ -185,6 +213,43 @@ class HarvCompanionClient {
     await _json('POST', '/companion/desktop/input', body: action);
   }
 
+  /// Sends live input events (see brain/remote_desktop.py for the event
+  /// shapes: mv, abs, btn, scr, key, txt, combo). Applied in order.
+  Future<void> inputBatch(List<Map<String, Object>> events) =>
+      _json('POST', '/companion/desktop/input', body: {'type': 'batch', 'events': events});
+
+  Future<RemoteDesktopStatus> remoteStatus() async =>
+      RemoteDesktopStatus.fromJson(await _json('GET', '/companion/desktop/remote/status'));
+
+  /// Live JPEG frames of the desktop. Cancelling the subscription closes the
+  /// connection, which stops the capture on the desktop once nobody watches.
+  Stream<Uint8List> screenStream({int width = 960, int quality = 50, int fps = 15}) async* {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final uri = Uri.parse('$baseUrl/companion/desktop/stream')
+          .replace(queryParameters: {'w': '$width', 'q': '$quality', 'fps': '$fps'});
+      final req = await client.getUrl(uri);
+      _headers().forEach(req.headers.set);
+      // The first start may wait for the KDE screen-share prompt on the desktop.
+      final resp = await req.close().timeout(const Duration(seconds: 150));
+      if (resp.statusCode == 401 || resp.statusCode == 403) {
+        throw TransportException.unauthorized('Companion token rejected');
+      }
+      if (resp.statusCode != 200) {
+        final text = await utf8.decoder.bind(resp).join();
+        throw TransportException.server('Remote view error ${resp.statusCode}: $text', resp.statusCode);
+      }
+      final parser = MjpegParser();
+      await for (final chunk in resp) {
+        for (final frame in parser.add(chunk)) {
+          yield frame;
+        }
+      }
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<CompanionMedia> media() async => CompanionMedia.fromJson(await _json('GET', '/companion/desktop/media'));
 
   Future<void> seekMedia(int positionMs) async =>
@@ -291,4 +356,77 @@ class HarvCompanionClient {
     if (raw.isEmpty) return Uint8List(0);
     return Uint8List.fromList(base64Decode(raw));
   }
+
+  // ── attachments & virtual desktop (Workspace parity) ───────────────────
+  Map<String, String> get authHeaders => _headers();
+
+  Future<List<AttachmentRecord>> attachments({int limit = 50}) async {
+    final r = await _json('GET', '/companion/attachments', query: {'limit': '$limit'});
+    return asList(r['data']).map((e) => AttachmentRecord.fromJson(asMap(e))).toList();
+  }
+
+  Future<AttachmentRecord?> resolveAttachment({required String filePath, String title = ''}) async {
+    final r = await _json(
+      'GET',
+      '/companion/attachments/resolve',
+      query: {'file_path': filePath, if (title.isNotEmpty) 'title': title},
+    );
+    final att = r['attachment'];
+    return att is Map ? AttachmentRecord.fromJson(asMap(att)) : null;
+  }
+
+  Future<AttachmentView> attachmentView(String id, {String? entry}) async {
+    final r = await _json(
+      'GET',
+      '/companion/attachments/$id/view',
+      query: (entry == null || entry.isEmpty) ? null : {'entry': entry},
+    );
+    return AttachmentView.fromJson(r);
+  }
+
+  Future<Map<String, dynamic>> attachmentAction(String id, int index, {bool confirm = false}) =>
+      _json('POST', '/companion/attachments/$id/action', body: {'index': index, 'confirm': confirm});
+
+  String attachmentRawUrl(String id) => '$baseUrl/companion/attachments/$id/raw';
+
+  Future<VDeskStatus> vdeskStatus() async => VDeskStatus.fromJson(await _json('GET', '/companion/vdesk/status'));
+
+  Future<VDeskStatus> vdeskSetMode(String mode) async {
+    final r = await _json('POST', '/companion/vdesk/mode', body: {'mode': mode});
+    return VDeskStatus(mode: '${r['mode'] ?? mode}');
+  }
+
+  Future<void> vdeskOpen(String url, {String app = 'chrome'}) =>
+      _json('POST', '/companion/vdesk/open', body: {'app': app, 'url': url});
+
+  Future<void> vdeskInput(List<Map<String, Object>> events) =>
+      _json('POST', '/companion/vdesk/input', body: {'events': events});
+
+  /// Live MJPEG of the isolated virtual desktop.
+  Stream<Uint8List> vdeskStream({int quality = 55, int fps = 8}) async* {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final uri = Uri.parse('$baseUrl/companion/vdesk/stream')
+          .replace(queryParameters: {'q': '$quality', 'fps': '$fps'});
+      final req = await client.getUrl(uri);
+      _headers().forEach(req.headers.set);
+      final resp = await req.close().timeout(const Duration(seconds: 60));
+      if (resp.statusCode == 401 || resp.statusCode == 403) {
+        throw TransportException.unauthorized('Companion token rejected');
+      }
+      if (resp.statusCode != 200) {
+        final text = await utf8.decoder.bind(resp).join();
+        throw TransportException.server('Virtual desktop error ${resp.statusCode}: $text', resp.statusCode);
+      }
+      final parser = MjpegParser();
+      await for (final chunk in resp) {
+        for (final frame in parser.add(chunk)) {
+          yield frame;
+        }
+      }
+    } finally {
+      client.close(force: true);
+    }
+  }
+
 }

@@ -76,7 +76,7 @@ class AppSettings extends ChangeNotifier {
   static const _kElevenModelId = 'harvis.elevenLabsModelId';
   static const _kHaptics = 'harvis.haptics';
   static const _kNotify = 'harvis.notifications';
-  static const _kMediaNotify = 'harvis.mediaNotification';
+  static const _kMediaNotify = 'harvis.mediaNotification.v2';
   static const _kReduce = 'harvis.reduceMotion';
   static const _kBuiltinKeyboard = 'harvis.builtinKeyboard';
   static const _kPreferredShell = 'harvis.preferredShell';
@@ -119,7 +119,7 @@ class AppSettings extends ChangeNotifier {
       elevenLabsModelId: p.getString(_kElevenModelId) ?? 'eleven_v3',
       haptics: p.getBool(_kHaptics) ?? true,
       notificationsEnabled: p.getBool(_kNotify) ?? true,
-      mediaNotification: p.getBool(_kMediaNotify) ?? false,
+      mediaNotification: p.getBool(_kMediaNotify) ?? true,
       reduceMotion: p.getBool(_kReduce) ?? false,
       useBuiltinKeyboard: p.getBool(_kBuiltinKeyboard) ?? false,
       preferredShell: p.getString(_kPreferredShell) ?? 'fish',

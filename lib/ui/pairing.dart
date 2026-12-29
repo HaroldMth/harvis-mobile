@@ -1,10 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../core/theme.dart';
+import '../services/deeplink.dart';
 import '../state/controller.dart';
 import 'widgets.dart';
 
@@ -145,7 +145,35 @@ class _PairingScreenState extends State<PairingScreen> {
   PairingResult? _error;
 
   @override
+  void initState() {
+    super.initState();
+    DeepLinkService.pending.addListener(_applyDeepLink);
+    _applyDeepLink();
+  }
+
+  void _applyDeepLink() {
+    final link = DeepLinkService.pending.value;
+    if (link == null || !mounted || _busy) return;
+    DeepLinkService.pending.value = null;
+    setState(() {
+      _url.text = link['url'] ?? _url.text;
+      _code.text = link['code'] ?? _code.text;
+      if (link['companion'] != null) {
+        _companionUrl.text = link['companion']!;
+        _showAdvanced = true;
+      }
+      if (link['ccode'] != null) _companionCode.text = link['ccode']!;
+      _error = null;
+    });
+    // one-tap pairing: connect straight away with the link's credentials
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _submit();
+    });
+  }
+
+  @override
   void dispose() {
+    DeepLinkService.pending.removeListener(_applyDeepLink);
     _url.dispose();
     _code.dispose();
     _name.dispose();
@@ -307,12 +335,10 @@ class _PairingScreenState extends State<PairingScreen> {
                           TextField(
                             controller: _code,
                             enabled: !_busy,
-                            keyboardType: TextInputType.number,
-                            maxLength: 6,
-                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                            style: monoStyle(context, size: 20, weight: FontWeight.w700, height: 1.1),
+                            autocorrect: false,
+                            style: monoStyle(context, size: 18, weight: FontWeight.w700, height: 1.2),
                             textAlign: TextAlign.center,
-                            decoration: const InputDecoration(labelText: '6-digit pairing code', counterText: '', hintText: '••••••'),
+                            decoration: const InputDecoration(labelText: 'Pairing code', counterText: '', hintText: '6 digits or OpenCode code'),
                             onSubmitted: (_) => _submit(),
                           )
                         else
@@ -365,7 +391,7 @@ class _PairingScreenState extends State<PairingScreen> {
                         FilledButton.icon(
                           onPressed: _busy ? null : _submit,
                           style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-                          icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black54)) : const Icon(Icons.lock_open_rounded),
+                          icon: _busy ? SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: colors.onPrimary)) : const Icon(Icons.lock_open_rounded),
                           label: Text(_busy ? 'Connecting…' : 'Connect'),
                         ),
                         const SizedBox(height: 8),
@@ -404,7 +430,7 @@ class _PairingScreenState extends State<PairingScreen> {
                                   ],
                                 ),
                               ),
-                              if (!p.isSandbox && p.fingerprint != null) const Pill(label: 'pinned', color: Color(0xFF3FB950)),
+                              if (!p.isSandbox && p.fingerprint != null) Pill(label: 'pinned', color: colors.success),
                               IconButton(
                                 tooltip: 'Remove desktop',
                                 icon: Icon(Icons.delete_outline_rounded, size: 20, color: colors.textMuted),

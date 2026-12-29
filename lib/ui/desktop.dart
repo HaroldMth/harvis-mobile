@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../core/theme.dart';
 import '../protocol/companion.dart';
 import '../state/controller.dart';
+import 'remote.dart';
 import 'widgets.dart';
 
 /// HARVIS desktop companion: live screenshot with remote click input, media
@@ -344,6 +345,13 @@ class _DesktopPageState extends State<DesktopPage> {
           ),
         ),
         actions: [
+          IconButton(
+            tooltip: 'Remote control (live view)',
+            icon: const Icon(Icons.cast_connected_rounded),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const RemoteDesktopPage()),
+            ),
+          ),
           IconButton(
             tooltip: 'Remote input',
             icon: const Icon(Icons.keyboard_alt_outlined),

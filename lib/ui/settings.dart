@@ -103,13 +103,26 @@ class _SettingsPageState extends State<SettingsPage> {
               label: '${(s.textScale * 100).round()}%',
               onChanged: s.setTextScale,
             ),
-            Row(
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
               children: [
-                Text('A', style: TextStyle(fontSize: 11, color: colors.textMuted)),
-                const Spacer(),
-                Text('Aa', style: TextStyle(fontSize: 18, color: colors.textMuted)),
+                for (final preset in const <(String, double)>[
+                  ('S · 85%', 0.85),
+                  ('M · 100%', 1.0),
+                  ('L · 120%', 1.2),
+                  ('XL · 140%', 1.4),
+                ])
+                  ChoiceChip(
+                    label: Text(preset.$1, style: const TextStyle(fontSize: 11.5)),
+                    selected: (s.textScale - preset.$2).abs() < 0.03,
+                    onSelected: (_) => s.setTextScale(preset.$2),
+                  ),
               ],
             ),
+            const SizedBox(height: 12),
+            _LiveAppearancePreview(colors: colors, textScale: s.textScale),
+            const SizedBox(height: 6),
             SwitchListTile(contentPadding: EdgeInsets.zero, dense: true, title: const Text('Reduce motion', style: TextStyle(fontSize: 13.5)), subtitle: Text('Fewer animated transitions', style: TextStyle(fontSize: 12, color: colors.textMuted)), value: s.reduceMotion, onChanged: s.setReduceMotion),
           ],
         ),
@@ -215,7 +228,7 @@ class _SettingsPageState extends State<SettingsPage> {
               title: const Text('Desktop media controls', style: TextStyle(fontSize: 13.5)),
               subtitle: Text(
                 c.hasCompanion
-                    ? 'Show a notification with play, pause, next and previous for the desktop player'
+                    ? 'While the app is in the background and the desktop is playing, show a notification with previous, play/pause and next'
                     : 'Pair a Desktop Companion first, then turn this on',
                 style: TextStyle(fontSize: 12, color: colors.textMuted),
               ),
@@ -357,8 +370,8 @@ class _SettingsPageState extends State<SettingsPage> {
                           Row(
                             children: [
                               Flexible(child: Text(prof.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: colors.text))),
-                              if (prof.id == p?.id) const Padding(padding: EdgeInsets.only(left: 6), child: Pill(label: 'active', color: Color(0xFF58A6FF))),
-                              if (prof.isSandbox) const Padding(padding: EdgeInsets.only(left: 4), child: Pill(label: 'sandbox', color: Color(0xFFBC8CFF))),
+                              if (prof.id == p?.id) Padding(padding: const EdgeInsets.only(left: 6), child: Pill(label: 'active', color: colors.primary)),
+                              if (prof.isSandbox) Padding(padding: const EdgeInsets.only(left: 4), child: Pill(label: 'sandbox', color: colors.secondary)),
                             ],
                           ),
                           Text(prof.isSandbox ? 'Local in-memory simulator' : prof.baseUrl, maxLines: 1, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 11, color: colors.textMuted)),
@@ -552,7 +565,7 @@ class _SettingsPageState extends State<SettingsPage> {
         backgroundColor: colors.background,
         title: Text('Settings', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: colors.text)),
         actions: [
-          if (c.isSandbox) const Padding(padding: EdgeInsets.only(right: 12), child: Center(child: Pill(label: 'Sandbox', color: Color(0xFFBC8CFF), icon: Icons.science_outlined))),
+          if (c.isSandbox) Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Pill(label: 'Sandbox', color: colors.secondary, icon: Icons.science_outlined))),
         ],
       ),
       body: ListView(
@@ -590,22 +603,23 @@ class _SettingsPageState extends State<SettingsPage> {
     final active = context.colors;
     final palette = HarvisColors.of(id);
     return InkWell(
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(14),
       onTap: () => AppScope.read(context).settings.setTheme(id),
       child: Container(
-        width: 104,
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(color: palette.background, borderRadius: BorderRadius.circular(10), border: Border.all(color: selected ? active.primary : active.border, width: selected ? 2 : 1)),
+        constraints: const BoxConstraints(minWidth: 100, maxWidth: 124),
+        padding: const EdgeInsets.all(9),
+        decoration: BoxDecoration(color: palette.background, borderRadius: BorderRadius.circular(14), border: Border.all(color: selected ? active.primary : active.border, width: selected ? 2 : 1)),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Container(width: 13, height: 13, decoration: BoxDecoration(color: palette.primary, shape: BoxShape.circle)),
+                Container(width: 12, height: 12, decoration: BoxDecoration(color: palette.primary, shape: BoxShape.circle)),
                 const SizedBox(width: 4),
-                Container(width: 13, height: 13, decoration: BoxDecoration(color: palette.secondary, shape: BoxShape.circle)),
+                Container(width: 12, height: 12, decoration: BoxDecoration(color: palette.secondary, shape: BoxShape.circle)),
                 const SizedBox(width: 4),
-                Container(width: 13, height: 13, decoration: BoxDecoration(color: palette.surfaceHigh, shape: BoxShape.circle)),
+                Container(width: 12, height: 12, decoration: BoxDecoration(color: palette.surfaceHigh, shape: BoxShape.circle)),
                 const Spacer(),
                 if (selected) Icon(Icons.check_circle_rounded, size: 14, color: active.primary),
               ],
@@ -615,9 +629,85 @@ class _SettingsPageState extends State<SettingsPage> {
             const SizedBox(height: 4),
             Container(height: 4, width: 36, decoration: BoxDecoration(color: palette.textMuted, borderRadius: BorderRadius.circular(2))),
             const SizedBox(height: 8),
-            Text(id.label, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: palette.text, height: 1.15)),
+            Text(id.label, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: palette.text, height: 1.15)),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _LiveAppearancePreview extends StatelessWidget {
+  final HarvisColors colors;
+  final double textScale;
+  const _LiveAppearancePreview({required this.colors, required this.textScale});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.background,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: colors.borderStrong),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'PREVIEW · ${(textScale * 100).round()}%',
+            style: monoStyle(context, size: 10, color: colors.textFaint, weight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                color: colors.userBubble,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: colors.userBubbleBorder),
+              ),
+              child: Text(
+                'Check build status',
+                style: TextStyle(fontSize: 12.5, color: colors.text),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '2 steps >',
+            style: TextStyle(fontSize: 11.5, color: colors.textMuted, fontWeight: FontWeight.w500),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'APK debug build passed across all 6 themes.',
+            style: TextStyle(fontSize: 12.5, color: colors.text, height: 1.35),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: colors.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: colors.border),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.article_outlined, size: 16, color: colors.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Sample card · README.md',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: colors.text),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -127,7 +127,7 @@ object HyperIsland {
             "bigIslandArea":{
               "imageTextInfoLeft":{"type":1,
                 "picInfo":{"type":1,"pic":"miui.focus.pic_art"},
-                "miui.focus.paramtextInfo":{"title":$t,"content":$a}},
+                "textInfo":{"title":$t,"content":$a}},
               "picInfo":{"type":1,"pic":"miui.focus.pic_art"}},
             "smallIslandArea":{"picInfo":{"type":1,"pic":"miui.focus.pic_art"}}},
           "baseInfo":{"type":2,"title":$t,"content":$a},

@@ -13,6 +13,7 @@ import '../core/theme.dart';
 import '../protocol/models.dart';
 import '../services/audio.dart';
 import '../state/controller.dart';
+import '../state/turn_presenter.dart';
 import 'builtin_keyboard.dart';
 import 'desktop.dart';
 import 'files.dart';
@@ -237,33 +238,23 @@ class _ChatShellState extends State<ChatShell> {
             ],
           ),
         ),
-        bottomNavigationBar: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
+        bottomNavigationBar: AnimatedSize(
+          duration: const Duration(milliseconds: 200),
           curve: Curves.easeOutCubic,
-          height: hideNav ? 0 : 62 + MediaQuery.paddingOf(context).bottom,
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            color: colors.surface,
-            border: hideNav ? null : Border(top: BorderSide(color: colors.border, width: 0.7)),
-          ),
           child: hideNav
               ? const SizedBox.shrink()
-              : ListenableBuilder(
-                  listenable: c,
-                  builder: (_, __) => NavigationBar(
-                    height: 62,
-                    backgroundColor: colors.surface,
-                    indicatorColor: colors.primarySoft,
-                    selectedIndex: _tab,
-                    labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-                    onDestinationSelected: _setTab,
-                    destinations: [
-                      const NavigationDestination(icon: Icon(Icons.forum_outlined), selectedIcon: Icon(Icons.forum_rounded), label: 'Chat'),
-                      const NavigationDestination(icon: Icon(Icons.folder_outlined), selectedIcon: Icon(Icons.folder_rounded), label: 'Files'),
-                      const NavigationDestination(icon: Icon(Icons.terminal_outlined), selectedIcon: Icon(Icons.terminal_rounded), label: 'Terminal'),
-                      const NavigationDestination(icon: Icon(Icons.desktop_windows_outlined), selectedIcon: Icon(Icons.desktop_windows_rounded), label: 'Desktop'),
-                      NavigationDestination(icon: _badge(c.unreadNotifications, const Icon(Icons.tune_outlined)), selectedIcon: const Icon(Icons.tune_rounded), label: 'Settings'),
-                    ],
+              : SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                    child: ListenableBuilder(
+                      listenable: c,
+                      builder: (_, __) => _CapsuleDock(
+                        selectedIndex: _tab,
+                        unreadNotifications: c.unreadNotifications,
+                        onSelected: _setTab,
+                      ),
+                    ),
                   ),
                 ),
         ),
@@ -271,10 +262,113 @@ class _ChatShellState extends State<ChatShell> {
       ),
     );
   }
+}
 
-  Widget _badge(int n, Widget icon) {
-    if (n <= 0) return icon;
-    return Badge(label: Text(n > 9 ? '9+' : '$n'), child: icon);
+class _CapsuleDock extends StatelessWidget {
+  final int selectedIndex;
+  final int unreadNotifications;
+  final ValueChanged<int> onSelected;
+
+  const _CapsuleDock({
+    required this.selectedIndex,
+    required this.unreadNotifications,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    const items = <({IconData icon, IconData selectedIcon, String label})>[
+      (icon: Icons.chat_bubble_outline_rounded, selectedIcon: Icons.chat_bubble_rounded, label: 'Chat'),
+      (icon: Icons.folder_outlined, selectedIcon: Icons.folder_rounded, label: 'Files'),
+      (icon: Icons.terminal_outlined, selectedIcon: Icons.terminal_rounded, label: 'Terminal'),
+      (icon: Icons.desktop_windows_outlined, selectedIcon: Icons.desktop_windows_rounded, label: 'Desktop'),
+      (icon: Icons.tune_outlined, selectedIcon: Icons.tune_rounded, label: 'Settings'),
+    ];
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(color: colors.border),
+      ),
+      child: Row(
+        children: [
+          for (var i = 0; i < items.length; i++)
+            Expanded(
+              child: _DockItem(
+                icon: items[i].icon,
+                selectedIcon: items[i].selectedIcon,
+                label: items[i].label,
+                selected: selectedIndex == i,
+                badgeCount: i == 4 ? unreadNotifications : 0,
+                onTap: () => onSelected(i),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DockItem extends StatelessWidget {
+  final IconData icon;
+  final IconData selectedIcon;
+  final String label;
+  final bool selected;
+  final int badgeCount;
+  final VoidCallback onTap;
+
+  const _DockItem({
+    required this.icon,
+    required this.selectedIcon,
+    required this.label,
+    required this.selected,
+    required this.badgeCount,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final fg = selected ? colors.text : colors.textMuted;
+    Widget iconWidget = Icon(selected ? selectedIcon : icon, size: 20, color: fg);
+    if (badgeCount > 0) {
+      iconWidget = Badge(
+        label: Text(badgeCount > 9 ? '9+' : '$badgeCount'),
+        child: iconWidget,
+      );
+    }
+    return Material(
+      color: selected ? colors.surfaceRaised : Colors.transparent,
+      borderRadius: BorderRadius.circular(22),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(22),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              iconWidget,
+              const SizedBox(height: 2),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: fg,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -521,6 +615,8 @@ class _ChatPaneState extends State<ChatPane> {
   final GlobalKey<_ComposerState> _composerKey = GlobalKey<_ComposerState>();
   String? _lastSession;
   int _lastCount = 0;
+  int _lastStreamChars = 0;
+  bool _scrollScheduled = false;
   bool _userScrolledUp = false;
   bool _showJumpDown = false;
 
@@ -531,16 +627,26 @@ class _ChatPaneState extends State<ChatPane> {
   }
 
   void _maybeScroll(bool force) {
-    if (!_scroll.hasClients) return;
-    final max = _scroll.position.maxScrollExtent;
-    final nearBottom = max - _scroll.position.pixels < 140;
-    if (force || nearBottom) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scroll.hasClients) {
-          _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 180), curve: Curves.easeOut);
-        }
-      });
+    if (_scrollScheduled) return;
+    if (!force && _scroll.hasClients) {
+      final p = _scroll.position;
+      if (p.maxScrollExtent - p.pixels > 160) return;
     }
+    _scrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollScheduled = false;
+      if (!mounted || !_scroll.hasClients) return;
+      final p = _scroll.position;
+      if (force) {
+        _scroll.jumpTo(p.maxScrollExtent);
+      } else if (!p.isScrollingNotifier.value && !_userScrolledUp) {
+        _scroll.animateTo(
+          p.maxScrollExtent,
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOut,
+        );
+      }
+    });
   }
 
   Future<void> _jumpToDiff(String file) async {
@@ -605,24 +711,25 @@ class _ChatPaneState extends State<ChatPane> {
     final colors = context.colors;
     final sid = c.activeSessionId;
     final session = c.activeSession;
-    final messages = sid == null ? const <SessionMessage>[] : c.messagesFor(sid);
+    final turns = sid == null ? const <TimelineTurn>[] : c.turnsFor(sid);
     final showHome = widget.showHome;
+
+    final tailLen = turns.isNotEmpty && turns.last is AssistantTurn
+        ? (turns.last as AssistantTurn).fullText.length + (turns.last as AssistantTurn).toolSteps.length * 16
+        : 0;
 
     if (sid != _lastSession) {
       _lastSession = sid;
-      _lastCount = messages.length;
+      _lastCount = turns.length;
+      _lastStreamChars = tailLen;
       _userScrolledUp = false;
       if (sid != null) _maybeScroll(true);
-    } else if (messages.length != _lastCount) {
-      _lastCount = messages.length;
-      _maybeScroll(false);
+    } else if (turns.length != _lastCount || (sid != null && c.isRunning(sid) && tailLen != _lastStreamChars)) {
+      final grew = turns.length != _lastCount;
+      _lastCount = turns.length;
+      _lastStreamChars = tailLen;
+      if (!_userScrolledUp) _maybeScroll(grew && turns.length <= 2);
     }
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (sid == null || _userScrolledUp || !_scroll.hasClients || !c.isRunning(sid)) return;
-      final p = _scroll.position;
-      if (!p.isScrollingNotifier.value && p.maxScrollExtent - p.pixels < 140) _scroll.jumpTo(p.maxScrollExtent);
-    });
 
     final pendingPerms = c.permissions.where((p) => sid == null || p.sessionID == sid || p.sessionID.isEmpty).toList();
     final pendingForms = c.forms.where((f) => sid == null || f.sessionID == sid || f.sessionID.isEmpty).toList();
@@ -636,103 +743,136 @@ class _ChatPaneState extends State<ChatPane> {
 
     final chatView = Scaffold(
       backgroundColor: colors.background,
-      appBar: AppBar(
-        backgroundColor: colors.background,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        automaticallyImplyLeading: false,
-        titleSpacing: 4,
-        title: Row(
-          children: [
-            if (widget.onGoHome != null)
-              IconButton(
-                tooltip: 'Home',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.chevron_left_rounded, size: 24),
-                onPressed: widget.onGoHome,
-              ),
-            if (scope != null && narrow && !showHome)
-              IconButton(
-                tooltip: 'Sessions',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.menu_rounded, size: 22),
-                onPressed: scope.openSessions,
-              ),
-            const SizedBox(width: 2),
-            Expanded(
-              child: sid == null
-                  ? Text('HARVIS', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, letterSpacing: 1.2, color: colors.text))
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        GestureDetector(
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+            child: Row(
+              children: [
+                if (widget.onGoHome != null) ...[
+                  _TopCircleButton(
+                    tooltip: 'Home',
+                    icon: Icons.chevron_left_rounded,
+                    onPressed: widget.onGoHome!,
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                if (scope != null && narrow && !showHome) ...[
+                  _TopCircleButton(
+                    tooltip: 'Sessions',
+                    icon: Icons.menu_rounded,
+                    onPressed: scope.openSessions,
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  child: sid == null
+                      ? Text(
+                          'HARVIS',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, letterSpacing: 1.1, color: colors.text),
+                        )
+                      : GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onTap: () => showSessionOptions(context),
-                          child: Text(
-                            session?.displayTitle ?? 'Session',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: colors.text),
-                          ),
-                        ),
-                        GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => _showContextSheet(context, c, usage),
-                          child: Row(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              if (c.isSandbox) const Padding(padding: EdgeInsets.only(right: 5), child: Pill(label: 'Sandbox', color: Color(0xFFBC8CFF))),
-                              _dot(c.eventConnected ? colors.success : colors.warning),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: Text(
-                                  '${c.isOffline ? 'offline' : (c.eventConnected ? 'live' : 'reconnecting')}${ctxText.isNotEmpty ? ' · $ctxText' : ''}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: monoStyle(context, size: 11, color: c.isOffline ? colors.warning : colors.textMuted),
+                              Text(
+                                session?.displayTitle ?? 'Session',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: colors.text),
+                              ),
+                              const SizedBox(height: 1),
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => _showContextSheet(context, c, usage),
+                                child: Wrap(
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 5,
+                                  runSpacing: 2,
+                                  children: [
+                                    if (c.isSandbox)
+                                      Pill(label: 'Sandbox', color: colors.secondary),
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        _dot(c.eventConnected ? colors.success : colors.warning),
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            '${c.isOffline ? 'offline' : (c.eventConnected ? 'live' : 'reconnecting')}${ctxText.isNotEmpty ? ' · $ctxText' : ''}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: monoStyle(context, size: 10.5, color: c.isOffline ? colors.warning : colors.textMuted),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
                           ),
                         ),
-                      ],
-                    ),
-            ),
-          ],
-        ),
-        actions: [
-          if (sid != null)
-            IconButton(
-              tooltip: 'Agent Terminal',
-              icon: const Icon(Icons.terminal_rounded, size: 20),
-              onPressed: () => c.openAgentTerminal(sid),
-            ),
-          ListenableBuilder(
-            listenable: Listenable.merge([c.settings, c.services.isSpeaking]),
-            builder: (_, __) {
-              final speaking = c.services.isSpeaking.value;
-              final on = c.settings.autoPlayTts || speaking;
-              return IconButton(
-                tooltip: speaking ? 'Stop speaking' : (c.settings.autoPlayTts ? 'Spoken replies: ON' : 'Spoken replies: OFF'),
-                icon: Icon(
-                  on ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-                  size: 20,
-                  color: on ? colors.primary : colors.textMuted,
                 ),
-                onPressed: () => _toggleTts(c),
-              );
-            },
+                const SizedBox(width: 6),
+                Container(
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  decoration: BoxDecoration(
+                    color: colors.surface,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: colors.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (sid != null)
+                        IconButton(
+                          tooltip: 'Agent Terminal',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                          padding: EdgeInsets.zero,
+                          icon: Icon(Icons.terminal_rounded, size: 19, color: colors.text),
+                          onPressed: () => c.openAgentTerminal(sid),
+                        ),
+                      ListenableBuilder(
+                        listenable: Listenable.merge([c.settings, c.services.isSpeaking]),
+                        builder: (_, __) {
+                          final speaking = c.services.isSpeaking.value;
+                          final on = c.settings.autoPlayTts || speaking;
+                          return IconButton(
+                            tooltip: speaking ? 'Stop speaking' : (c.settings.autoPlayTts ? 'Spoken replies: ON' : 'Spoken replies: OFF'),
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                            padding: EdgeInsets.zero,
+                            icon: Icon(
+                              on ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+                              size: 19,
+                              color: on ? colors.primary : colors.textMuted,
+                            ),
+                            onPressed: () => _toggleTts(c),
+                          );
+                        },
+                      ),
+                      IconButton(
+                        tooltip: 'Session actions',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                        padding: EdgeInsets.zero,
+                        icon: Icon(Icons.more_vert_rounded, size: 19, color: colors.text),
+                        onPressed: sid == null ? () => showNotificationsSheet(context) : () => showSessionOptions(context),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
-          IconButton(
-            tooltip: 'Session actions',
-            icon: const Icon(Icons.more_horiz_rounded, size: 22),
-            onPressed: sid == null ? () => showNotificationsSheet(context) : () => showSessionOptions(context),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
           SizedBox(
-            height: 2,
+            height: 1.5,
             child: LinearProgressIndicator(
               value: frac,
               backgroundColor: colors.border,
@@ -780,26 +920,27 @@ class _ChatPaneState extends State<ChatPane> {
                           },
                           child: ListView.builder(
                             controller: _scroll,
-                            padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
-                            itemCount: messages.length + (c.messagesLoading(sid) && messages.isEmpty ? 1 : 0) + (messages.isEmpty && !c.messagesLoading(sid) ? 1 : 0),
+                            padding: const EdgeInsets.fromLTRB(16, 14, 16, 22),
+                            itemCount: turns.isEmpty ? 1 : turns.length,
                             itemBuilder: (ctx, i) {
-                              if (messages.isEmpty) {
-                                if (c.messagesLoading(sid)) return const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator(strokeWidth: 2)));
+                              if (turns.isEmpty) {
+                                if (c.messagesLoading(sid)) {
+                                  return const Padding(
+                                    padding: EdgeInsets.all(30),
+                                    child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                                  );
+                                }
                                 return EmptyState(
                                   icon: Icons.waving_hand_outlined,
                                   title: 'Start the conversation',
                                   subtitle: 'Send a prompt below. The agent runs on ${c.serverInfo?.hostname ?? 'your desktop'} in ${c.workspace}.',
                                 );
                               }
-                              final m = messages[i];
-                              final isLast = i == messages.length - 1;
-                              return MessageTile(
-                                key: ValueKey('${sid}_${m.id}'),
-                                message: m,
+                              final t = turns[i];
+                              return TurnTile(
+                                key: ValueKey('${sid}_${t.id}'),
+                                turn: t,
                                 sessionId: sid,
-                                isLast: isLast && c.isRunning(sid),
-                                running: c.isRunning(sid),
-                                turnStartedAt: c.turnStartedAt[sid],
                                 onJumpDiff: _jumpToDiff,
                                 onEditResend: (text) => _composerKey.currentState?.setDraftText(text),
                               );
@@ -808,20 +949,26 @@ class _ChatPaneState extends State<ChatPane> {
                         ),
                       ),
                 if (_showJumpDown && sid != null)
-                  Positioned(
-                    right: 14,
-                    bottom: 10,
-                    child: Material(
-                      color: colors.surfaceRaised,
-                      shape: CircleBorder(side: BorderSide(color: colors.border)),
-                      elevation: 2,
-                      child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: () {
-                          _userScrolledUp = false;
-                          _maybeScroll(true);
-                        },
-                        child: SizedBox(width: 40, height: 40, child: Icon(Icons.arrow_downward_rounded, size: 20, color: colors.text)),
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Material(
+                        color: colors.surfaceRaised,
+                        shape: CircleBorder(side: BorderSide(color: colors.borderStrong)),
+                        elevation: 2,
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () {
+                            _userScrolledUp = false;
+                            _maybeScroll(true);
+                          },
+                          child: SizedBox(
+                            width: 40,
+                            height: 40,
+                            child: Icon(Icons.arrow_downward_rounded, size: 20, color: colors.text),
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -878,6 +1025,39 @@ class _ChatPaneState extends State<ChatPane> {
   }
 
   Widget _dot(Color col) => Container(width: 7, height: 7, decoration: BoxDecoration(color: col, shape: BoxShape.circle));
+}
+
+class _TopCircleButton extends StatelessWidget {
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onPressed;
+
+  const _TopCircleButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: colors.surface,
+        shape: CircleBorder(side: BorderSide(color: colors.border)),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onPressed,
+          child: SizedBox(
+            width: 38,
+            height: 38,
+            child: Icon(icon, size: 20, color: colors.text),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _HomePane extends StatefulWidget {
@@ -1884,7 +2064,7 @@ class _ComposerState extends State<_Composer> {
                     ),
                   if (_attachments.isNotEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.only(bottom: 8),
                       child: SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
                         child: Row(
@@ -1901,7 +2081,14 @@ class _ComposerState extends State<_Composer> {
                         children: [
                           Icon(Icons.graphic_eq_rounded, color: colors.primary, size: 16),
                           const SizedBox(width: 6),
-                          Text('Listening… speak now (tap mic to stop)', style: monoStyle(context, size: 11.5, color: colors.primary)),
+                          Expanded(
+                            child: Text(
+                              'Listening… speak now (tap mic to stop)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: monoStyle(context, size: 11.5, color: colors.primary),
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -1921,14 +2108,14 @@ class _ComposerState extends State<_Composer> {
                   AnimatedContainer(
                     duration: const Duration(milliseconds: 180),
                     decoration: BoxDecoration(
-                      color: colors.background,
-                      borderRadius: BorderRadius.circular(24),
+                      color: colors.surface,
+                      borderRadius: BorderRadius.circular(26),
                       border: Border.all(
                         color: (_focused || _showBuiltinKb) ? colors.primary : colors.borderStrong,
                         width: (_focused || _showBuiltinKb) ? 1.4 : 1.0,
                       ),
                     ),
-                    padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+                    padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -1942,7 +2129,7 @@ class _ComposerState extends State<_Composer> {
                           onTap: builtinKb ? () => _setBuiltinKb(true) : null,
                           textCapitalization: TextCapitalization.sentences,
                           decoration: InputDecoration(
-                            hintText: offline ? 'Offline: prompt will be queued…' : (running ? 'Steer or queue a follow-up…' : 'Ask HARVIS, / for commands, @ for files'),
+                            hintText: offline ? 'Offline: prompt will be queued…' : (running ? 'Steer or queue a follow-up…' : 'Ask HARVIS'),
                             filled: false,
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
@@ -1964,7 +2151,12 @@ class _ComposerState extends State<_Composer> {
                             ),
                             _selChip(context, agentLabel, () => showAgentSheet(context)),
                             const SizedBox(width: 6),
-                            Flexible(child: _selChip(context, modelLabel, () => showModelSheet(context))),
+                            Expanded(
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: _selChip(context, modelLabel, () => showModelSheet(context)),
+                              ),
+                            ),
                             if (running) ...[
                               const SizedBox(width: 6),
                               _selChip(context, _delivery, () => setState(() => _delivery = _delivery == 'steer' ? 'queue' : 'steer')),
@@ -1977,7 +2169,6 @@ class _ComposerState extends State<_Composer> {
                                   style: monoStyle(context, size: 10.5, color: status == 'failed' ? colors.danger : colors.warning),
                                 ),
                               ),
-                            const Spacer(),
                             GestureDetector(
                               onLongPress: _toggleRecord,
                               child: IconButton(
@@ -1991,16 +2182,16 @@ class _ComposerState extends State<_Composer> {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 2),
+                            const SizedBox(width: 4),
                             if (running)
                               IconButton.filled(
                                 tooltip: 'Stop turn',
                                 onPressed: () => c.interruptActive(),
                                 style: IconButton.styleFrom(
-                                  backgroundColor: colors.text,
-                                  foregroundColor: colors.background,
-                                  minimumSize: const Size(40, 40),
-                                  maximumSize: const Size(40, 40),
+                                  backgroundColor: colors.primary,
+                                  foregroundColor: colors.onPrimary,
+                                  minimumSize: const Size(38, 38),
+                                  maximumSize: const Size(38, 38),
                                   padding: EdgeInsets.zero,
                                 ),
                                 icon: const Icon(Icons.stop_rounded, size: 20),
@@ -2010,10 +2201,10 @@ class _ComposerState extends State<_Composer> {
                                 tooltip: 'Send',
                                 onPressed: canSend ? _send : () => _focus.requestFocus(),
                                 style: IconButton.styleFrom(
-                                  backgroundColor: canSend ? colors.text : colors.surfaceHigh,
-                                  foregroundColor: canSend ? colors.background : colors.textFaint,
-                                  minimumSize: const Size(40, 40),
-                                  maximumSize: const Size(40, 40),
+                                  backgroundColor: canSend ? colors.primary : colors.surfaceHigh,
+                                  foregroundColor: canSend ? colors.onPrimary : colors.textFaint,
+                                  minimumSize: const Size(38, 38),
+                                  maximumSize: const Size(38, 38),
                                   padding: EdgeInsets.zero,
                                 ),
                                 icon: Icon(_sending ? Icons.hourglass_top_rounded : Icons.arrow_upward_rounded, size: 20),
@@ -3064,7 +3255,7 @@ class _PlanViewerSheetState extends State<_PlanViewerSheet> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: FilledButton.icon(
-                      style: FilledButton.styleFrom(backgroundColor: colors.success, foregroundColor: Colors.black),
+                      style: FilledButton.styleFrom(backgroundColor: colors.success, foregroundColor: colors.onPrimary),
                       onPressed: () async {
                         Navigator.pop(context);
                         if (sessionId == null) {

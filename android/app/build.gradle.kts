@@ -27,6 +27,14 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    signingConfigs {
+        getByName("debug") {
+            // v1 (JAR) + v2: some phone installers reject v2-only APKs as "invalid"
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+    }
 }
 
 kotlin {

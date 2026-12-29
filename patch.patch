@@ -1,0 +1,383 @@
+diff --git a/lib/app.dart b/lib/app.dart
+index 193c52b..28b896f 100644
+--- a/lib/app.dart
++++ b/lib/app.dart
+@@ -16,7 +16,7 @@ class _HarvisAppState extends State<HarvisApp> {
+   @override
+   Widget build(BuildContext context) {
+     return ListenableBuilder(
+-      listenable: Listenable.merge([widget.controller, widget.controller.settings]),
++      listenable: widget.controller.settings,
+       builder: (context, _) {
+         final settings = widget.controller.settings;
+         final theme = HarvisTheme.build(settings.theme);
+diff --git a/lib/state/controller.dart b/lib/state/controller.dart
+index babfa6d..6352d15 100644
+--- a/lib/state/controller.dart
++++ b/lib/state/controller.dart
+@@ -149,6 +149,15 @@ class HarvController extends ChangeNotifier {
+   int get unreadNotifications => notifications.where((n) => !n.read).length;
+ 
+   Timer? _refetchTimer;
++  Timer? _streamTimer;
++  // Attachments of prompts queued offline (kept in memory only).
++  final Map<String, List<PromptFile>> _offlineFiles = {};
++
++  /// Coalesces token deltas into at most one rebuild per 60 ms.
++  void _notifySoon() {
++    if (_streamTimer?.isActive ?? false) return;
++    _streamTimer = Timer(const Duration(milliseconds: 60), _notify);
++  }
+   final Set<String> _dirtySessions = {};
+   bool _disposed = false;
+   _PendingPair? _pendingPair;
+@@ -352,6 +361,7 @@ class HarvController extends ChangeNotifier {
+     _disposed = true;
+     _reconnector?.stop();
+     _refetchTimer?.cancel();
++    _streamTimer?.cancel();
+     _transport?.dispose();
+     companion?.dispose();
+     super.dispose();
+@@ -751,21 +761,28 @@ class HarvController extends ChangeNotifier {
+     _messagesLoading[id] = true;
+     _notify();
+     try {
+-      final msgs = await t.messages(id, limit: 200, order: 'asc');
+-      _messages[id] = msgs;
++      final msgs = await t.messages(id, limit: 200, order: 'desc');
++      _messages[id] = msgs.reversed.toList();
+       _messagesLoading[id] = false;
+       try {
++        if (activeSessionId != id) return;
+         final perms = await t.listSessionPermissions(id);
+         permissions = [...permissions.where((p) => p.sessionID != id), ...perms];
+       } catch (_) {}
+       try {
+-        forms = await t.listForms(id);
++        final v = await t.listForms(id);
++        if (activeSessionId != id) return;
++        forms = v;
+       } catch (_) {}
+       try {
+-        inbox = await t.inbox(id);
++        final v = await t.inbox(id);
++        if (activeSessionId != id) return;
++        inbox = v;
+       } catch (_) {}
+       try {
+-        contextUsage = await t.contextUsage(id);
++        final v = await t.contextUsage(id);
++        if (activeSessionId != id) return;
++        contextUsage = v;
+       } catch (_) {
+         final s = activeSession;
+         if (s != null) {
+@@ -883,7 +900,7 @@ class HarvController extends ChangeNotifier {
+             _liveText.remove(sid);
+           }
+           _liveReasoning[sid] = '${_liveReasoning[sid] ?? ''}${e.data['delta'] ?? ''}';
+-          _notify();
++          _notifySoon();
+         }
+         break;
+       case 'session.reasoning.ended':
+@@ -901,7 +918,7 @@ class HarvController extends ChangeNotifier {
+             _liveText.remove(sid);
+           }
+           _liveText[sid] = '${_liveText[sid] ?? ''}${e.data['delta'] ?? ''}';
+-          _notify();
++          _notifySoon();
+         }
+         break;
+       case 'session.text.ended':
+@@ -976,8 +993,8 @@ class HarvController extends ChangeNotifier {
+ 
+   void _scheduleRefetch(String sessionId) {
+     _dirtySessions.add(sessionId);
+-    _refetchTimer?.cancel();
+-    _refetchTimer = Timer(const Duration(milliseconds: 180), () {
++    if (_refetchTimer?.isActive ?? false) return;
++    _refetchTimer = Timer(const Duration(milliseconds: 400), () {
+       final dirty = _dirtySessions.toList();
+       _dirtySessions.clear();
+       for (final id in dirty) {
+@@ -986,24 +1003,30 @@ class HarvController extends ChangeNotifier {
+     });
+   }
+ 
+-  void _finishTurn(String sid) {
+-    runningSessions.remove(sid);
+-    final hadLiveText = _liveText[sid];
+-    _liveText.remove(sid);
+-    _liveReasoning.remove(sid);
+-    _liveAssistantId.remove(sid);
++  Future<void> _finishTurn(String sid) async {
++    final wasRunning = runningSessions.remove(sid);
++    final liveText = _liveText[sid];
+     turnStartedAt.remove(sid);
++    if (wasRunning) {
++      final match = sessions.where((s) => s.id == sid);
++      final title = match.isEmpty ? 'Session' : match.first.displayTitle;
++      _addNotification('Turn complete', '$title finished', sessionId: sid, kind: 'complete', notify: sid != activeSessionId);
++      if (settings.autoPlayTts && liveText != null && liveText.trim().isNotEmpty && sid == activeSessionId) {
++        services.speak(liveText.trim());
++      }
++    }
++    _notify();
+     if (sid == activeSessionId) {
+-      refreshActiveSession();
++      await refreshActiveSession();
+     } else {
+-      refreshSessions();
++      await refreshSessions();
+     }
+-    final title = activeSession?.displayTitle ?? 'Session';
+-    _addNotification('Turn complete', '$title finished', sessionId: sid, kind: 'complete', notify: sid != activeSessionId);
+-    if (settings.autoPlayTts && hadLiveText != null && hadLiveText.trim().isNotEmpty && sid == activeSessionId) {
+-      services.speak(hadLiveText.trim());
++    if (!runningSessions.contains(sid)) {
++      _liveText.remove(sid);
++      _liveReasoning.remove(sid);
++      _liveAssistantId.remove(sid);
++      _notify();
+     }
+-    _notify();
+   }
+ 
+   List<SessionMessage> messagesFor(String sessionId) {
+@@ -1085,6 +1108,7 @@ class HarvController extends ChangeNotifier {
+     redoStack.clear();
+     inbox = [];
+     forms = [];
++    resolvedPermissions.clear();
+     contextUsage = null;
+     _notify();
+     await refreshActiveSession();
+@@ -1196,6 +1220,7 @@ class HarvController extends ChangeNotifier {
+     final delivery = deliveryOverride ?? settings.defaultDelivery;
+ 
+     if (phase != ConnectionPhase.ready) {
++      if (files.isNotEmpty) _offlineFiles['$sid\n$body'] = files;
+       settings.queueOffline(sid, body);
+       sendStatus[sid] = 'queued';
+       _notify();
+@@ -1226,6 +1251,7 @@ class HarvController extends ChangeNotifier {
+       _optimisticIds.remove(localId);
+       sendStatus[sid] = 'failed';
+       if (e.isNetwork) {
++        if (files.isNotEmpty) _offlineFiles['$sid\n$body'] = files;
+         settings.queueOffline(sid, body);
+         sendStatus[sid] = 'queued';
+         _addNotification('Queued offline', 'Prompt saved and will send when the desktop is back', sessionId: sid, kind: 'offline');
+@@ -1244,7 +1270,8 @@ class HarvController extends ChangeNotifier {
+       if (items.isEmpty) continue;
+       for (final text in items) {
+         try {
+-          await t.prompt(sid, text: text, delivery: 'steer');
++          await t.prompt(sid, text: text, files: _offlineFiles['$sid\n$text'] ?? const [], delivery: 'steer');
++          _offlineFiles.remove('$sid\n$text');
+         } catch (_) {
+           settings.queueOffline(sid, text);
+         }
+diff --git a/lib/state/settings.dart b/lib/state/settings.dart
+index c8c8933..1ca132e 100644
+--- a/lib/state/settings.dart
++++ b/lib/state/settings.dart
+@@ -199,7 +199,6 @@ class AppSettings extends ChangeNotifier {
+       if (drafts[sessionId] == text) return;
+       drafts[sessionId] = text;
+     }
+-    notifyListeners();
+     _prefs.setString(_kDrafts, jsonEncode(drafts));
+   }
+ 
+diff --git a/lib/ui/chat.dart b/lib/ui/chat.dart
+index fc6f4a8..1388062 100644
+--- a/lib/ui/chat.dart
++++ b/lib/ui/chat.dart
+@@ -38,6 +38,7 @@ class ChatShell extends StatefulWidget {
+ class _ChatShellState extends State<ChatShell> {
+   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+   int _tab = 0;
++  final Set<int> _visited = {0};
+ 
+   @override
+   Widget build(BuildContext context) {
+@@ -51,7 +52,12 @@ class _ChatShellState extends State<ChatShell> {
+       const DesktopPage(),
+       const SettingsPage(),
+     ];
+-    final body = _tab == 0 ? pages[0] : IndexedStack(index: _tab, children: pages);
++    final body = IndexedStack(
++      index: _tab,
++      children: [
++        for (var i = 0; i < pages.length; i++) TickerMode(enabled: i == _tab, child: _visited.contains(i) ? pages[i] : const SizedBox.shrink()),
++      ],
++    );
+     return _ShellScope(
+       openSessions: () => _scaffoldKey.currentState?.openDrawer(),
+       openSessionOptions: () => showSessionOptions(context),
+@@ -75,10 +81,13 @@ class _ChatShellState extends State<ChatShell> {
+           indicatorColor: colors.primarySoft,
+           selectedIndex: _tab,
+           labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+-          onDestinationSelected: (i) => setState(() => _tab = i),
++          onDestinationSelected: (i) => setState(() {
++            _tab = i;
++            _visited.add(i);
++          }),
+           destinations: [
+             NavigationDestination(icon: const Icon(Icons.forum_outlined), selectedIcon: const Icon(Icons.forum_rounded), label: 'Chat'),
+-            NavigationDestination(icon: _badge(c.unreadNotifications, const Icon(Icons.folder_outlined)), selectedIcon: const Icon(Icons.folder_rounded), label: 'Files'),
++            NavigationDestination(icon: const Icon(Icons.folder_outlined), selectedIcon: const Icon(Icons.folder_rounded), label: 'Files'),
+             NavigationDestination(icon: const Icon(Icons.terminal_outlined), selectedIcon: const Icon(Icons.terminal_rounded), label: 'Terminal'),
+             NavigationDestination(icon: const Icon(Icons.desktop_windows_outlined), selectedIcon: const Icon(Icons.desktop_windows_rounded), label: 'Desktop'),
+             NavigationDestination(icon: _badge(c.unreadNotifications, const Icon(Icons.tune_outlined)), selectedIcon: const Icon(Icons.tune_rounded), label: 'Settings'),
+@@ -360,8 +369,11 @@ class _ChatPaneState extends State<ChatPane> {
+       _lastCount = messages.length;
+       _maybeScroll(false);
+     }
++    // Follow streaming output without restarting an animation or fighting a drag.
+     WidgetsBinding.instance.addPostFrameCallback((_) {
+-      if (sid != null && !_userScrolledUp) _maybeScroll(false);
++      if (sid == null || _userScrolledUp || !_scroll.hasClients || !c.isRunning(sid)) return;
++      final p = _scroll.position;
++      if (!p.isScrollingNotifier.value && p.maxScrollExtent - p.pixels < 140) _scroll.jumpTo(p.maxScrollExtent);
+     });
+ 
+     final pendingPerms = c.permissions.where((p) => sid == null || p.sessionID == sid || p.sessionID.isEmpty).toList();
+@@ -413,8 +425,7 @@ class _ChatPaneState extends State<ChatPane> {
+               ),
+         actions: [
+           if (c.settings.autoPlayTts)
+-            IconButton(tooltip: 'Stop speaking', icon: const Icon(Icons.volume_off_rounded, size: 20), onPressed: () => c.services.stopSpeaking())
+-          else
++            IconButton(tooltip: 'Stop speaking', icon: const Icon(Icons.volume_off_rounded, size: 20), onPressed: () => c.services.stopSpeaking()),
+             IconButton(tooltip: 'Session actions', icon: const Icon(Icons.more_horiz_rounded, size: 22), onPressed: () => showSessionOptions(context)),
+         ],
+       ),
+@@ -463,7 +474,7 @@ class _ChatPaneState extends State<ChatPane> {
+                           final m = messages[i];
+                           final isLast = i == messages.length - 1;
+                           return MessageTile(
+-                            key: ValueKey('${sid}_${m.id}_${m.completed ?? 0}_${m.content.length}'),
++                            key: ValueKey('${sid}_${m.id}'),
+                             message: m,
+                             isLast: isLast && c.isRunning(sid),
+                             running: c.isRunning(sid),
+@@ -769,6 +780,7 @@ class _ComposerState extends State<_Composer> {
+   void _onTextChanged() {
+     final c = AppScope.read(context);
+     c.settings.setDraft(widget.sessionId, _text.text);
++    _mentionDebounce?.cancel();
+     final m = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(_text.text);
+     if (m == null) {
+       if (_mentions.isNotEmpty || _searchingMentions) setState(() { _mentions = []; _searchingMentions = false; });
+@@ -785,7 +797,7 @@ class _ComposerState extends State<_Composer> {
+     setState(() => _searchingMentions = true);
+     try {
+       final res = await t.findFs(q, directory: AppScope.read(context).workspace, limit: 12);
+-      if (!mounted) return;
++      if (!mounted || !_text.text.endsWith('@$q')) return;
+       setState(() {
+         _mentions = res;
+         _searchingMentions = false;
+@@ -1247,7 +1259,7 @@ class _ComposerState extends State<_Composer> {
+           if (isImage)
+             GestureDetector(
+               onTap: () {
+-                final bytes = base64Decode(f.uri.substring(f.uri.indexOf(',') + 1));
++                final bytes = decodeDataUrlCached(f.uri)!;
+                 Navigator.of(context).push(MaterialPageRoute(builder: (_) => InteractiveImageViewer(bytes: bytes, title: f.name ?? 'Image')));
+               },
+               child: ClipRRect(borderRadius: BorderRadius.circular(6), child: SizedBox(width: 38, height: 38, child: PinchableImage(dataUrl: f.uri))),
+diff --git a/lib/ui/desktop.dart b/lib/ui/desktop.dart
+index eb4dc30..9a5853e 100644
+--- a/lib/ui/desktop.dart
++++ b/lib/ui/desktop.dart
+@@ -38,7 +38,7 @@ class _DesktopPageState extends State<DesktopPage> {
+   void initState() {
+     super.initState();
+     _timer = Timer.periodic(const Duration(seconds: 6), (_) {
+-      if (mounted && AppScope.read(context).hasCompanion && !_sliderTouched) _refresh(silent: true);
++      if (mounted && TickerMode.getNotifier(context).value && AppScope.read(context).hasCompanion && !_sliderTouched) _refresh(silent: true);
+     });
+     WidgetsBinding.instance.addPostFrameCallback((_) => _refresh());
+   }
+diff --git a/lib/ui/timeline.dart b/lib/ui/timeline.dart
+index 624f9e6..6c53721 100644
+--- a/lib/ui/timeline.dart
++++ b/lib/ui/timeline.dart
+@@ -301,11 +301,7 @@ class _UserBubble extends StatelessWidget {
+ Uint8List? _decodeDataUrl(String uri) {
+   final i = uri.indexOf(',');
+   if (i < 0) return null;
+-  try {
+-    return base64Decode(uri.substring(i + 1));
+-  } catch (_) {
+-    return null;
+-  }
++  return decodeDataUrlCached(uri);
+ }
+ 
+ class _AssistantBody extends StatelessWidget {
+@@ -430,10 +426,6 @@ class _ReasoningBlockState extends State<ReasoningBlock> {
+                     const SizedBox(width: 6),
+                     Text('${elapsed.toStringAsFixed(1)}s', style: monoStyle(context, size: 11.5, color: c.secondary)),
+                   ],
+-                  if (!widget.live) ...[
+-                    const SizedBox(width: 6),
+-                    if (messageDuration(widget.text) != null) Text(messageDuration(widget.text)!, style: monoStyle(context, size: 11, color: c.textFaint)),
+-                  ],
+                   const Spacer(),
+                   if (!_open && preview.isNotEmpty)
+                     Flexible(child: Text(preview, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: c.textFaint))),
+@@ -453,8 +445,6 @@ class _ReasoningBlockState extends State<ReasoningBlock> {
+       ),
+     );
+   }
+-
+-  String? messageDuration(String text) => null;
+ }
+ 
+ class ToolCard extends StatelessWidget {
+diff --git a/lib/ui/widgets.dart b/lib/ui/widgets.dart
+index 3a85754..bc88406 100644
+--- a/lib/ui/widgets.dart
++++ b/lib/ui/widgets.dart
+@@ -547,6 +547,21 @@ class _SideRowView extends StatelessWidget {
+   }
+ }
+ 
++final Map<String, Uint8List> _imageCache = {};
++
++/// Decodes a data: URL once, so rebuilds reuse the same bytes.
++Uint8List? decodeDataUrlCached(String uri) {
++  final hit = _imageCache[uri];
++  if (hit != null) return hit;
++  try {
++    final bytes = base64Decode(uri.substring(uri.indexOf(',') + 1));
++    if (_imageCache.length >= 24) _imageCache.remove(_imageCache.keys.first);
++    return _imageCache[uri] = bytes;
++  } catch (_) {
++    return null;
++  }
++}
++
+ /// Pinch-to-zoom image for screenshots, vision thumbnails and attachments.
+ class PinchableImage extends StatelessWidget {
+   final Uint8List? bytes;
+@@ -557,11 +572,7 @@ class PinchableImage extends StatelessWidget {
+     if (bytes != null) return bytes;
+     final d = dataUrl;
+     if (d == null || !d.contains(',')) return null;
+-    try {
+-      return base64Decode(d.substring(d.indexOf(',') + 1));
+-    } catch (_) {
+-      return null;
+-    }
++    return decodeDataUrlCached(d);
+   }
+ 
+   @override

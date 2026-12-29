@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'harvis_audio_handler.dart';
@@ -27,8 +28,8 @@ class HyperIsland {
   }
 
   static Future<void> attach(HarvisAudioHandler handler) async {
-    if (await status() != 'ok') return;
-    detach();
+    if (!Platform.isAndroid) return;
+    await detach();
 
     MediaItem? item;
     var playing = false;
@@ -40,12 +41,18 @@ class HyperIsland {
       final key = '${m.title}|${m.artist}|$playing';
       if (key == lastKey) return;
       lastKey = key;
-      await _ch.invokeMethod('show', {
-        'title': m.title,
-        'artist': m.artist ?? '',
-        'playing': playing,
-        'art': handler.art,
-      });
+      // Kotlin posts nothing unless this is a Xiaomi phone with Focus
+      // Notification permission, so it is safe (and cheap) to call everywhere.
+      try {
+        await _ch.invokeMethod('show', {
+          'title': m.title,
+          'artist': m.artist ?? '',
+          'playing': playing,
+          'art': handler.art,
+        });
+      } on PlatformException catch (e) {
+        debugPrint('hyper island show failed: $e');
+      }
     }
 
     _subs.add(handler.mediaItem.listen((m) {
@@ -62,7 +69,7 @@ class HyperIsland {
         .where((s) => s == AudioProcessingState.idle)
         .listen((_) {
       lastKey = null;
-      _ch.invokeMethod('hide');
+      _ch.invokeMethod('hide').catchError((Object e) => debugPrint('hyper island hide failed: $e'));
     }));
   }
 
@@ -71,6 +78,10 @@ class HyperIsland {
       await s.cancel();
     }
     _subs.clear();
-    if (Platform.isAndroid) await _ch.invokeMethod('hide');
+    if (Platform.isAndroid) {
+      try {
+        await _ch.invokeMethod('hide');
+      } on PlatformException catch (_) {}
+    }
   }
 }

@@ -179,10 +179,8 @@ class DeviceServices implements PlatformServices {
   void configureMediaNotification({required Future<void> Function(String action, {Duration? seekTo}) onAction}) {
     final h = DesktopMediaSession.handler;
     if (h != null) {
-      h.onMediaAction = (action, {Duration? seekTo}) async {
-        await onAction(action);
-        await onAction('refresh');
-      };
+      // The controller refreshes state itself after every action.
+      h.onMediaAction = (action, {Duration? seekTo}) => onAction(action, seekTo: seekTo);
       h.onRefresh = () async => onAction('refresh');
     }
   }
@@ -207,14 +205,18 @@ class DeviceServices implements PlatformServices {
           return comp.artwork();
         },
       );
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('showMediaNotification failed: $e');
+    }
   }
 
   @override
   Future<void> cancelMediaNotification() async {
     try {
       await DesktopMediaSession.clear();
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('cancelMediaNotification failed: $e');
+    }
   }
 
   /// Strips Markdown formatting while preserving Eleven v3 `[audio tags]`.

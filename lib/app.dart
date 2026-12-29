@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'core/theme.dart';
+import 'services/deeplink.dart';
 import 'state/controller.dart';
 import 'ui/chat.dart';
 import 'ui/pairing.dart';
@@ -17,10 +18,26 @@ class _HarvisAppState extends State<HarvisApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    DeepLinkService.pending.addListener(_onDeepLink);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _onDeepLink();
+    });
+  }
+
+  /// A `harvis://pair` link arrived while the app is already paired/running:
+  /// drop back to the pairing screen so it can consume the fresh credentials.
+  void _onDeepLink() {
+    final link = DeepLinkService.pending.value;
+    if (link == null) return;
+    final phase = widget.controller.phase;
+    if (phase != ConnectionPhase.unpaired) {
+      widget.controller.signOutToPairing();
+    }
   }
 
   @override
   void dispose() {
+    DeepLinkService.pending.removeListener(_onDeepLink);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

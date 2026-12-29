@@ -7,62 +7,86 @@ import 'package:flutter/services.dart';
 import '../core/theme.dart';
 import '../protocol/models.dart';
 import '../state/controller.dart';
+import '../state/turn_presenter.dart';
+import 'attachment_viewer.dart';
+import 'rich_cards.dart';
+import 'summary_sheet.dart';
 import 'widgets.dart';
 
 final _ansi = RegExp(r'\x1B\[[0-?]*[ -/]*[@-~]');
 String stripAnsi(String s) => s.replaceAll(_ansi, '').replaceAll('\r', '');
 
-typedef JumpToDiff = void Function(String file);
+typedef JumpToDiff = Future<void> Function(String file);
 
-class MessageTile extends StatelessWidget {
-  final SessionMessage message;
-  final bool isLast;
-  final bool running;
-  final int? turnStartedAt;
-  final JumpToDiff? onJumpDiff;
+/// Renders a single grouped [TimelineTurn] (`UserTurn`, `AssistantTurn`, or `SystemTurn`).
+class TurnTile extends StatelessWidget {
+  final TimelineTurn turn;
   final String? sessionId;
+  final JumpToDiff? onJumpDiff;
   final ValueChanged<String>? onEditResend;
-  const MessageTile({
+
+  const TurnTile({
     super.key,
-    required this.message,
-    this.isLast = false,
-    this.running = false,
-    this.turnStartedAt,
-    this.onJumpDiff,
+    required this.turn,
     this.sessionId,
+    this.onJumpDiff,
     this.onEditResend,
   });
 
-  String _rawSpeakText() {
-    if (message.type == 'assistant') {
-      final text = message.content.where((p) => p.type == 'text').map((p) => p.text).join('\n');
-      return text.trim().isEmpty ? message.plainText : text;
+  @override
+  Widget build(BuildContext context) {
+    final t = turn;
+    if (t is UserTurn) {
+      return RepaintBoundary(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 18),
+          child: _UserBubble(
+            message: t.message,
+            onEditResend: onEditResend,
+          ),
+        ),
+      );
     }
-    if (message.type == 'shell') return '\$ ${message.shellCommand ?? ''}\n${message.shellOutput ?? ''}';
-    return message.text;
+    if (t is AssistantTurn) {
+      return RepaintBoundary(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 20),
+          child: _AssistantTurnView(
+            turn: t,
+            sessionId: sessionId,
+            onJumpDiff: onJumpDiff,
+          ),
+        ),
+      );
+    }
+    if (t is SystemTurn) {
+      return RepaintBoundary(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: _SystemTurnView(message: t.message, sessionId: sessionId),
+        ),
+      );
+    }
+    return const SizedBox.shrink();
   }
+}
 
-  String _copyText() {
-    final raw = _rawSpeakText();
-    if (message.type == 'assistant') {
-      return MarkdownBlock.stripAudioTagsForDisplay(raw);
-    }
-    return raw;
-  }
+class _UserBubble extends StatelessWidget {
+  final SessionMessage message;
+  final ValueChanged<String>? onEditResend;
+
+  const _UserBubble({required this.message, this.onEditResend});
 
   Future<void> _longPress(BuildContext context) async {
     final c = AppScope.read(context);
-    final text = _copyText();
-    final speakText = _rawSpeakText();
-    final hasText = text.trim().isNotEmpty;
-    final canSpeak = speakText.trim().isNotEmpty;
+    final text = message.text.trim();
     await showAppSheet<void>(
       context,
       builder: (ctx) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SheetHeader(message.type == 'user' ? 'Your message' : (message.type == 'assistant' ? 'Assistant reply' : message.type)),
-          if (hasText)
+          const SheetHeader('Your message'),
+          if (text.isNotEmpty)
             ListTile(
               leading: const Icon(Icons.copy_rounded),
               title: const Text('Copy text'),
@@ -71,7 +95,7 @@ class MessageTile extends StatelessWidget {
                 copyWithToast(context, text, label: 'Copied');
               },
             ),
-          if (message.type == 'user' && onEditResend != null && hasText)
+          if (onEditResend != null && text.isNotEmpty)
             ListTile(
               leading: const Icon(Icons.edit_outlined),
               title: const Text('Edit and resend'),
@@ -80,34 +104,9 @@ class MessageTile extends StatelessWidget {
                 onEditResend!(text);
               },
             ),
-          if (canSpeak)
-            ListTile(
-              leading: const Icon(Icons.volume_up_rounded),
-              title: const Text('Read aloud (TTS)'),
-              onTap: () {
-                Navigator.pop(ctx);
-                c.speakText(speakText);
-              },
-            ),
-          if (hasText)
-            ListTile(
-              leading: const Icon(Icons.ios_share_rounded),
-              title: const Text('Share'),
-              onTap: () {
-                Navigator.pop(ctx);
-                c.services.shareText(text, subject: 'HARVIS export');
-              },
-            ),
-          if (message.type == 'assistant' && sessionId != null)
-            ListTile(
-              leading: const Icon(Icons.refresh_rounded),
-              title: const Text('Regenerate response'),
-              onTap: () async {
-                Navigator.pop(ctx);
-                await c.regenerateAssistantMessage(sessionId!, message.id);
-              },
-            ),
-          if (message.id.isNotEmpty && !message.id.startsWith('msg_local_') && !message.id.startsWith('stream_'))
+          if (message.id.isNotEmpty &&
+              !message.id.startsWith('msg_local_') &&
+              !message.id.startsWith('stream_'))
             ListTile(
               leading: const Icon(Icons.fork_right_rounded),
               title: const Text('Fork session from here'),
@@ -116,14 +115,222 @@ class MessageTile extends StatelessWidget {
                 await c.forkActive(before: message.id);
               },
             ),
-          if (message.type == 'user')
+          ListTile(
+            leading: Icon(Icons.undo_rounded, color: context.colors.warning),
+            title: const Text('Undo to here'),
+            subtitle: const Text('Reverts this turn and its file changes'),
+            onTap: () async {
+              Navigator.pop(ctx);
+              await c.undoTo(message.id);
+            },
+          ),
+          const SizedBox(height: 8),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final images = message.files.where((f) => f.isImage && f.uri.startsWith('data:')).toList();
+    final others = message.files.where((f) => !(f.isImage && f.uri.startsWith('data:'))).toList();
+    final text = message.text.trim();
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onLongPress: () => _longPress(context),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          if (others.isNotEmpty || images.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final img in images)
+                    GestureDetector(
+                      onTap: () {
+                        final bytes = _decodeDataUrl(img.uri);
+                        if (bytes != null) {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => InteractiveImageViewer(
+                                bytes: bytes,
+                                title: img.name ?? 'Attachment',
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 160, maxHeight: 160),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(14),
+                          child: PinchableImage(dataUrl: img.uri, label: img.name),
+                        ),
+                      ),
+                    ),
+                  for (final f in others) _UserFileBadge(file: f),
+                ],
+              ),
+            ),
+          if (text.isNotEmpty || (images.isEmpty && others.isEmpty))
+            Align(
+              alignment: Alignment.centerRight,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.84),
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),
+                  decoration: BoxDecoration(
+                    color: c.userBubble,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: c.userBubbleBorder),
+                  ),
+                  child: SelectableText(
+                    message.text,
+                    style: TextStyle(fontSize: 15, color: c.text, height: 1.42),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _UserFileBadge extends StatelessWidget {
+  final PromptFile file;
+  const _UserFileBadge({required this.file});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final name = (file.name ?? file.uri.split('/').last).trim();
+    final ext = name.contains('.') ? name.split('.').last.toUpperCase() : (file.isAudio ? 'AUDIO' : 'TXT');
+    return Container(
+      width: 112,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: c.borderStrong),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: c.border),
+            ),
+            child: Text(
+              ext.length > 5 ? ext.substring(0, 5) : ext,
+              style: monoStyle(context, size: 10, color: c.textMuted, weight: FontWeight.w700),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            name.isEmpty ? 'Attachment' : name,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 11.5, color: c.textMuted, height: 1.25),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AssistantTurnView extends StatelessWidget {
+  final AssistantTurn turn;
+  final String? sessionId;
+  final JumpToDiff? onJumpDiff;
+
+  const _AssistantTurnView({
+    required this.turn,
+    this.sessionId,
+    this.onJumpDiff,
+  });
+
+  String _copyText() {
+    final raw = turn.fullText;
+    if (raw.isEmpty) return '';
+    return MarkdownBlock.stripAudioTagsForDisplay(raw);
+  }
+
+  Future<void> _longPress(BuildContext context) async {
+    final c = AppScope.read(context);
+    final sid = sessionId ?? c.activeSessionId;
+    final copyText = _copyText();
+    final speakText = turn.speakText;
+
+    await showAppSheet<void>(
+      context,
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SheetHeader('Assistant reply'),
+          if (turn.hasTrace)
             ListTile(
-              leading: Icon(Icons.undo_rounded, color: context.colors.warning),
-              title: const Text('Undo to here'),
-              subtitle: const Text('Reverts this turn and its file changes'),
+              leading: const Icon(Icons.list_alt_rounded),
+              title: const Text('View step summary'),
+              onTap: () {
+                Navigator.pop(ctx);
+                showTurnSummarySheet(context, turn, onJumpDiff: onJumpDiff);
+              },
+            ),
+          if (copyText.isNotEmpty)
+            ListTile(
+              leading: const Icon(Icons.copy_rounded),
+              title: const Text('Copy text'),
+              onTap: () {
+                Navigator.pop(ctx);
+                copyWithToast(context, copyText, label: 'Copied');
+              },
+            ),
+          if (speakText.isNotEmpty)
+            ListTile(
+              leading: const Icon(Icons.volume_up_rounded),
+              title: const Text('Read aloud (TTS)'),
+              onTap: () {
+                Navigator.pop(ctx);
+                c.speakText(speakText);
+              },
+            ),
+          if (copyText.isNotEmpty)
+            ListTile(
+              leading: const Icon(Icons.ios_share_rounded),
+              title: const Text('Share'),
+              onTap: () {
+                Navigator.pop(ctx);
+                c.services.shareText(copyText, subject: 'HARVIS export');
+              },
+            ),
+          if (sid != null)
+            ListTile(
+              leading: const Icon(Icons.refresh_rounded),
+              title: const Text('Regenerate response'),
               onTap: () async {
                 Navigator.pop(ctx);
-                await c.undoTo(message.id);
+                await c.regenerateAssistantMessage(sid, turn.primaryMessageId);
+              },
+            ),
+          if (turn.primaryMessageId.isNotEmpty &&
+              !turn.primaryMessageId.startsWith('msg_local_') &&
+              !turn.primaryMessageId.startsWith('stream_'))
+            ListTile(
+              leading: const Icon(Icons.fork_right_rounded),
+              title: const Text('Fork session from here'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await c.forkActive(before: turn.primaryMessageId);
               },
             ),
           const SizedBox(height: 8),
@@ -137,97 +344,164 @@ class MessageTile extends StatelessWidget {
     final c = context.colors;
     final ctrl = AppScope.read(context);
     final sid = sessionId ?? ctrl.activeSessionId;
-    final isStreaming = isLast && running;
     final copyText = _copyText();
-    final speakText = _rawSpeakText();
-    Widget body;
+    final speakText = turn.speakText;
+    final inlineImages = turn.toolSteps
+        .where((t) => t.imageDataUrl != null)
+        .map((t) => (t.name, t.imageDataUrl!))
+        .toList();
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onLongPress: () => _longPress(context),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (turn.hasTrace)
+            TurnStepsHeader(
+              turn: turn,
+              onOpenSummary: () => showTurnSummarySheet(
+                context,
+                turn,
+                onJumpDiff: onJumpDiff,
+              ),
+            ),
+          if (turn.textBlocks.isEmpty && turn.running && !turn.hasTrace)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: _StreamingTail(),
+            ),
+          for (final block in turn.textBlocks)
+            Padding(
+              padding: const EdgeInsets.only(top: 2, bottom: 6),
+              child: MarkdownBlock(block),
+            ),
+          for (final pair in inlineImages)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 6),
+              child: GestureDetector(
+                onTap: () {
+                  final bytes = _decodeDataUrl(pair.$2);
+                  if (bytes != null) {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => InteractiveImageViewer(bytes: bytes, title: pair.$1),
+                      ),
+                    );
+                  }
+                },
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: PinchableImage(dataUrl: pair.$2, label: pair.$1),
+                ),
+              ),
+            ),
+          for (final att in turn.attachments)
+            AttachmentCard(record: att, client: ctrl.companion),
+          for (final err in turn.errors)
+            Container(
+              margin: const EdgeInsets.only(top: 6),
+              padding: const EdgeInsets.all(11),
+              decoration: BoxDecoration(
+                color: c.dangerSoft,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: c.danger.withValues(alpha: 0.45)),
+              ),
+              child: Text(err, style: monoStyle(context, size: 12, color: c.danger, height: 1.4)),
+            ),
+          if (turn.running && (turn.textBlocks.isNotEmpty || turn.hasTrace))
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: _StreamingTail(),
+            ),
+          if (!turn.running &&
+              (copyText.isNotEmpty ||
+                  turn.hasTrace ||
+                  turn.attachments.isNotEmpty ||
+                  turn.errors.isNotEmpty))
+            ValueListenableBuilder<bool>(
+              valueListenable: ctrl.services.isSpeaking,
+              builder: (_, speaking, __) => TurnFooterBar(
+                turn: turn,
+                speaking: speaking,
+                onCopy: copyText.isEmpty ? null : () => copyWithToast(context, copyText, label: 'Copied'),
+                onShare: copyText.isEmpty
+                    ? null
+                    : () => ctrl.services.shareText(copyText, subject: 'HARVIS reply'),
+                onToggleSpeak: () {
+                  final toSpeak = speakText.isNotEmpty ? speakText : copyText;
+                  if (speaking) {
+                    ctrl.services.stopSpeaking();
+                  } else if (toSpeak.isNotEmpty) {
+                    ctrl.speakText(toSpeak);
+                  }
+                },
+                onRegenerate: sid == null
+                    ? null
+                    : () => ctrl.regenerateAssistantMessage(sid, turn.primaryMessageId),
+                onOpenSummary: turn.hasTrace
+                    ? () => showTurnSummarySheet(context, turn, onJumpDiff: onJumpDiff)
+                    : null,
+                onFork: (!turn.primaryMessageId.startsWith('msg_local_') &&
+                        !turn.primaryMessageId.startsWith('stream_'))
+                    ? () => ctrl.forkActive(before: turn.primaryMessageId)
+                    : null,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SystemTurnView extends StatelessWidget {
+  final SessionMessage message;
+  final String? sessionId;
+  const _SystemTurnView({required this.message, this.sessionId});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
     switch (message.type) {
-      case 'user':
-        body = _UserBubble(message: message);
-        break;
-      case 'assistant':
-        body = _AssistantBody(
-          message: message,
-          running: isStreaming,
-          turnStartedAt: turnStartedAt,
-          onJumpDiff: onJumpDiff,
-          sessionId: sid,
-          onRegenerate: (!isStreaming && sid != null) ? () => ctrl.regenerateAssistantMessage(sid, message.id) : null,
-          onOpenMore: () => _longPress(context),
-          copyText: copyText,
-          speakText: speakText,
-        );
-        break;
       case 'shell':
-        body = _ShellMessage(message: message, sessionId: sid);
-        break;
+        return _ShellMessage(message: message, sessionId: sessionId);
       case 'compaction':
-        body = Panel(
+        return Panel(
           color: c.secondary.withValues(alpha: 0.08),
           border: Border.all(color: c.secondary.withValues(alpha: 0.3)),
           child: Row(
             children: [
               Icon(Icons.compress_rounded, size: 18, color: c.secondary),
               const SizedBox(width: 8),
-              Expanded(child: Text('Context compacted · ${message.summary ?? message.compactionStatus ?? ''}', style: TextStyle(fontSize: 12.5, color: c.textMuted))),
+              Expanded(
+                child: Text(
+                  'Context compacted · ${message.summary ?? message.compactionStatus ?? ''}',
+                  style: TextStyle(fontSize: 12.5, color: c.textMuted),
+                ),
+              ),
             ],
           ),
         );
-        break;
       case 'idle':
         if (message.outcome == null || message.outcome == 'succeeded') {
-          body = Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2),
-            child: Row(
-              children: [
-                Expanded(child: Divider(color: c.border)),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Text(message.outcome == 'succeeded' ? 'turn complete' : message.type, style: monoStyle(context, size: 10.5, color: c.textFaint)),
-                ),
-                Expanded(child: Divider(color: c.border)),
-              ],
-            ),
-          );
-        } else {
-          body = _OutcomeBanner(message: message);
+          return const SizedBox.shrink();
         }
-        break;
-      case 'synthetic':
-      case 'system':
-        body = Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-          child: Text(message.text, style: TextStyle(fontSize: 12, color: c.textFaint, fontStyle: FontStyle.italic, height: 1.35)),
-        );
-        break;
+        return _OutcomeBanner(message: message);
       case 'agent-switched':
-        body = _MetaChip(icon: Icons.switch_account_rounded, label: 'Agent → ${message.agent ?? message.text}');
-        break;
+        return _MetaChip(icon: Icons.switch_account_rounded, label: 'Agent → ${message.agent ?? message.text}');
       case 'model-switched':
-        body = _MetaChip(icon: Icons.memory_rounded, label: 'Model → ${message.model?.ref ?? message.text}');
-        break;
+        return _MetaChip(icon: Icons.memory_rounded, label: 'Model → ${message.model?.ref ?? message.text}');
       case 'location-switched':
-        body = _MetaChip(icon: Icons.folder_outlined, label: 'Workspace → ${message.text}');
-        break;
+        return _MetaChip(icon: Icons.folder_outlined, label: 'Workspace → ${message.text}');
       default:
-        body = Text(message.text.isNotEmpty ? message.text : '[${message.type}]', style: TextStyle(fontSize: 13, color: c.textMuted));
-    }
-    return RepaintBoundary(
-      child: Padding(
-        padding: EdgeInsets.only(bottom: message.type == 'user' ? 16 : 18),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onLongPress: () => _longPress(context),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              body,
-              if (isLast && running && message.type != 'assistant') const _StreamingTail(),
-            ],
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+          child: Text(
+            message.text.isNotEmpty ? message.text : '[${message.type}]',
+            style: TextStyle(fontSize: 12.5, color: c.textMuted, height: 1.35),
           ),
-        ),
-      ),
-    );
+        );
+    }
   }
 }
 
@@ -236,7 +510,17 @@ class _StreamingTail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Align(alignment: Alignment.centerLeft, child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: c.primary.withValues(alpha: 0.7))));
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: SizedBox(
+        width: 14,
+        height: 14,
+        child: CircularProgressIndicator(
+          strokeWidth: 2,
+          color: c.primary.withValues(alpha: 0.75),
+        ),
+      ),
+    );
   }
 }
 
@@ -249,8 +533,12 @@ class _OutcomeBanner extends StatelessWidget {
     final failed = message.outcome == 'failed' || message.outcome == 'error';
     final col = failed ? c.danger : c.warning;
     return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(color: col.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(10), border: Border.all(color: col.withValues(alpha: 0.35))),
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: col.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: col.withValues(alpha: 0.35)),
+      ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -276,617 +564,29 @@ class _MetaChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
+      padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
         children: [
           Icon(icon, size: 14, color: c.textFaint),
           const SizedBox(width: 6),
-          Text(label, style: monoStyle(context, size: 11.5, color: c.textFaint)),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: monoStyle(context, size: 11.5, color: c.textFaint),
+            ),
+          ),
         ],
       ),
     );
   }
-}
-
-class _UserBubble extends StatelessWidget {
-  final SessionMessage message;
-  const _UserBubble({required this.message});
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final images = message.files.where((f) => f.isImage && f.uri.startsWith('data:')).toList();
-    final others = message.files.where((f) => !(f.isImage && f.uri.startsWith('data:'))).toList();
-    return Align(
-      alignment: Alignment.centerRight,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.85),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-          decoration: BoxDecoration(
-            color: c.userBubble,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: c.userBubbleBorder),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (images.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final img in images)
-                        GestureDetector(
-                          onTap: () {
-                            final bytes = _decodeDataUrl(img.uri);
-                            if (bytes != null) {
-                              Navigator.of(context).push(MaterialPageRoute(builder: (_) => InteractiveImageViewer(bytes: bytes, title: img.name ?? 'Attachment')));
-                            }
-                          },
-                          child: ClipRRect(borderRadius: BorderRadius.circular(8), child: PinchableImage(dataUrl: img.uri, label: img.name)),
-                        ),
-                    ],
-                  ),
-                ),
-              if (message.text.trim().isNotEmpty) SelectableText(message.text, style: TextStyle(fontSize: 14.5, color: c.text, height: 1.42)),
-              if (others.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [
-                      for (final f in others)
-                        Pill(label: f.name ?? _shortUri(f.uri), icon: f.isAudio ? Icons.graphic_eq_rounded : (f.isImage ? Icons.image_outlined : Icons.attach_file_rounded), color: c.primary),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  static String _shortUri(String uri) => uri.split('/').last;
 }
 
 Uint8List? _decodeDataUrl(String uri) {
   final i = uri.indexOf(',');
   if (i < 0) return null;
   return decodeDataUrlCached(uri);
-}
-
-class _AssistantBody extends StatelessWidget {
-  final SessionMessage message;
-  final bool running;
-  final int? turnStartedAt;
-  final JumpToDiff? onJumpDiff;
-  final String? sessionId;
-  final VoidCallback? onRegenerate;
-  final VoidCallback? onOpenMore;
-  final String copyText;
-  final String speakText;
-  const _AssistantBody({
-    required this.message,
-    this.running = false,
-    this.turnStartedAt,
-    this.onJumpDiff,
-    this.sessionId,
-    this.onRegenerate,
-    this.onOpenMore,
-    this.copyText = '',
-    this.speakText = '',
-  });
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final ctrl = AppScope.read(context);
-    final parts = message.content.where((p) => p.type != 'text' || p.text.trim().isNotEmpty).toList();
-    if (parts.isEmpty && !running) return const SizedBox.shrink();
-    final modelLabel = message.model?.short ?? message.agent ?? '';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (final p in parts)
-          if (p.type == 'reasoning')
-            ReasoningBlock(text: p.text, live: running && p == parts.last, startedAt: turnStartedAt)
-          else if (p.type == 'tool')
-            ToolCard(part: p, live: running, onJumpDiff: onJumpDiff, sessionId: sessionId)
-          else
-            Padding(
-              padding: const EdgeInsets.only(top: 2, bottom: 4),
-              child: MarkdownBlock(p.text),
-            ),
-        if (running)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 6),
-            child: _StreamingTail(),
-          ),
-        if (message.errorText != null && message.errorText!.trim().isNotEmpty)
-          Container(
-            margin: const EdgeInsets.only(top: 6),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(color: c.dangerSoft, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.danger.withValues(alpha: 0.4))),
-            child: Text(message.errorText!, style: monoStyle(context, size: 12, color: c.danger, height: 1.4)),
-          ),
-        if (!running && (copyText.trim().isNotEmpty || parts.isNotEmpty))
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Row(
-              children: [
-                IconButton(
-                  tooltip: 'Regenerate',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                  iconSize: 18,
-                  color: c.textMuted,
-                  onPressed: onRegenerate,
-                  icon: const Icon(Icons.refresh_rounded),
-                ),
-                IconButton(
-                  tooltip: 'Copy',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                  iconSize: 17,
-                  color: c.textMuted,
-                  onPressed: copyText.trim().isEmpty ? null : () => copyWithToast(context, copyText, label: 'Copied'),
-                  icon: const Icon(Icons.copy_rounded),
-                ),
-                IconButton(
-                  tooltip: 'Share',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                  iconSize: 17,
-                  color: c.textMuted,
-                  onPressed: copyText.trim().isEmpty ? null : () => ctrl.services.shareText(copyText, subject: 'HARVIS reply'),
-                  icon: const Icon(Icons.ios_share_rounded),
-                ),
-                ValueListenableBuilder<bool>(
-                  valueListenable: ctrl.services.isSpeaking,
-                  builder: (_, speaking, __) => IconButton(
-                    tooltip: speaking ? 'Stop speaking' : 'Read aloud',
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                    iconSize: 18,
-                    color: speaking ? c.primary : c.textMuted,
-                    onPressed: () {
-                      final toSpeak = speakText.trim().isNotEmpty ? speakText : copyText;
-                      if (speaking) {
-                        ctrl.services.stopSpeaking();
-                      } else if (toSpeak.trim().isNotEmpty) {
-                        ctrl.speakText(toSpeak);
-                      }
-                    },
-                    icon: Icon(speaking ? Icons.stop_circle_outlined : Icons.volume_up_rounded),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'More',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                  iconSize: 18,
-                  color: c.textMuted,
-                  onPressed: onOpenMore,
-                  icon: const Icon(Icons.more_horiz_rounded),
-                ),
-                if (modelLabel.isNotEmpty) ...[
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      modelLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: monoStyle(context, size: 11, color: c.textFaint),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-/// Collapsible thinking block with a live elapsed timer.
-class ReasoningBlock extends StatefulWidget {
-  final String text;
-  final bool live;
-  final int? startedAt;
-  const ReasoningBlock({super.key, required this.text, this.live = false, this.startedAt});
-  @override
-  State<ReasoningBlock> createState() => _ReasoningBlockState();
-}
-
-class _ReasoningBlockState extends State<ReasoningBlock> {
-  bool _open = false;
-  Timer? _tick;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.live) _startTick();
-  }
-
-  @override
-  void didUpdateWidget(covariant ReasoningBlock old) {
-    super.didUpdateWidget(old);
-    if (widget.live && _tick == null) _startTick();
-    if (!widget.live) {
-      _tick?.cancel();
-      _tick = null;
-    }
-  }
-
-  void _startTick() {
-    _tick = Timer.periodic(const Duration(milliseconds: 250), (_) {
-      if (mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final started = widget.startedAt;
-    final elapsed = started == null ? null : (DateTime.now().millisecondsSinceEpoch - started) / 1000.0;
-    final head = widget.text.trimLeft();
-    final preview = (head.length > 300 ? head.substring(0, 300) : head).replaceAll(RegExp(r'\s+'), ' ').trim();
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8, top: 2),
-      decoration: BoxDecoration(color: c.surfaceRaised.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(10), border: Border.all(color: c.border)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: () => setState(() => _open = !_open),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(10, 7, 8, 7),
-              child: Row(
-                children: [
-                  Icon(widget.live ? Icons.psychology_rounded : Icons.psychology_outlined, size: 16, color: widget.live ? c.secondary : c.textMuted),
-                  const SizedBox(width: 7),
-                  Text(widget.live ? 'Thinking' : 'Thought', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: widget.live ? c.secondary : c.textMuted)),
-                  if (widget.live && elapsed != null) ...[
-                    const SizedBox(width: 6),
-                    Text('${elapsed.toStringAsFixed(1)}s', style: monoStyle(context, size: 11.5, color: c.secondary)),
-                  ],
-                  const Spacer(),
-                  if (!_open && preview.isNotEmpty)
-                    Flexible(child: Text(preview, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: c.textFaint))),
-                  Icon(_open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18, color: c.textMuted),
-                ],
-              ),
-            ),
-          ),
-          if (_open)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
-              decoration: BoxDecoration(border: Border(top: BorderSide(color: c.border))),
-              child: SelectableText(widget.text.trim(), style: TextStyle(fontSize: 12.5, color: c.textMuted, height: 1.45, fontFamily: HarvisTheme.uiFont)),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class ToolCard extends StatefulWidget {
-  final ContentPart part;
-  final bool live;
-  final JumpToDiff? onJumpDiff;
-  final String? sessionId;
-  const ToolCard({super.key, required this.part, this.live = false, this.onJumpDiff, this.sessionId});
-  @override
-  State<ToolCard> createState() => _ToolCardState();
-}
-
-class _ToolCardState extends State<ToolCard> {
-  bool _wrap = false;
-  bool _expanded = false;
-  ToolState? _memoFor;
-  String _memoOut = '';
-  String? _memoImg;
-
-  void _memo(ToolState? st) {
-    if (identical(st, _memoFor)) return;
-    _memoFor = st;
-    _memoOut = stripAnsi(st?.outputText ?? '').trim();
-    _memoImg = st?.imageDataUrl;
-  }
-
-  ContentPart get part => widget.part;
-  bool get live => widget.live;
-  JumpToDiff? get onJumpDiff => widget.onJumpDiff;
-
-  (IconData, String) _describe() {
-    final n = (part.name ?? 'tool').toLowerCase();
-    final input = part.toolState?.input ?? const {};
-    String pick(List<String> keys) {
-      for (final k in keys) {
-        final v = input[k];
-        if (v is String && v.trim().isNotEmpty) return v;
-        if (v is List && v.isNotEmpty) return v.join(' ');
-      }
-      return '';
-    }
-
-    if (n == 'bash' || n == 'shell' || n == 'exec' || n == 'terminal') return (Icons.terminal_rounded, pick(['command', 'cmd', 'script']));
-    if (n == 'read' || n == 'read_file' || n == 'view') return (Icons.description_outlined, pick(['filePath', 'path', 'file', 'filename']));
-    if (n == 'edit' || n == 'write' || n == 'apply_patch' || n == 'patch' || n == 'multiedit') return (Icons.edit_note_rounded, pick(['filePath', 'path', 'file', 'filename']));
-    if (n == 'grep' || n == 'search' || n == 'glob' || n == 'find') return (Icons.search_rounded, pick(['pattern', 'query', 'path']));
-    if (n.contains('web') || n.contains('fetch') || n.contains('browse')) return (Icons.language_rounded, pick(['url', 'query']));
-    if (n == 'task' || n == 'subagent' || n == 'agent' || n == 'dispatch') return (Icons.account_tree_outlined, pick(['description', 'prompt', 'agent']));
-    if (n == 'question' || n == 'ask') return (Icons.help_outline_rounded, pick(['question', 'title']));
-    if (n.contains('image') || n.contains('vision') || n.contains('screenshot')) return (Icons.image_outlined, pick(['path', 'prompt', 'description']));
-    if (n == 'skill') return (Icons.auto_awesome_outlined, pick(['name', 'skill']));
-    return (Icons.build_outlined, pick(['description', 'path', 'command', 'query', 'prompt']));
-  }
-
-  String? _diffPatch() {
-    final st = part.toolState;
-    if (st == null) return null;
-    for (final k in ['diff', 'patch']) {
-      final v = st.metadata[k];
-      if (v is String && v.trim().isNotEmpty) return v;
-    }
-    for (final k in ['diff', 'patch']) {
-      final v = st.input[k];
-      if (v is String && v.trim().isNotEmpty) return v;
-    }
-    final meta = st.metadata['fileDiff'];
-    if (meta is String && meta.trim().isNotEmpty) return meta;
-    return null;
-  }
-
-  String _fileOf() {
-    final input = part.toolState?.input ?? const {};
-    for (final k in ['filePath', 'path', 'file', 'filename']) {
-      final v = input[k];
-      if (v is String && v.isNotEmpty) return v;
-    }
-    final meta = part.toolState?.metadata ?? const {};
-    for (final k in ['file', 'path', 'filePath']) {
-      final v = meta[k];
-      if (v is String && v.isNotEmpty) return v;
-    }
-    return '';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AppScope.read(context);
-    final colors = context.colors;
-    final st = part.toolState;
-    _memo(st);
-    final (icon, subtitle) = _describe();
-    final running = st?.isRunning ?? false;
-    final error = st?.isError ?? false;
-    final completed = st?.isCompleted ?? false;
-    final out = _memoOut;
-    final patch = _diffPatch();
-    final file = _fileOf();
-    final imageUrl = _memoImg;
-    final isShell = (part.name ?? '').toLowerCase() == 'bash' || (part.name ?? '').toLowerCase() == 'shell';
-    final isSub = (part.name ?? '').toLowerCase() == 'task' || (part.name ?? '').toLowerCase() == 'subagent' || (part.name ?? '').toLowerCase() == 'agent';
-    final additions = (st?.metadata['additions'] as num?)?.toInt() ?? (patch == null ? 0 : RegExp(r'^\+', multiLine: true).allMatches(patch).length);
-    final deletions = (st?.metadata['deletions'] as num?)?.toInt() ?? (patch == null ? 0 : RegExp(r'^-', multiLine: true).allMatches(patch).length);
-
-    final sid = widget.sessionId ?? c.activeSessionId;
-    final header = InkWell(
-      onTap: out.isEmpty && patch == null ? null : () => setState(() => _expanded = !_expanded),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
-        child: Row(
-          children: [
-            Icon(icon, size: 16, color: error ? colors.danger : (running ? colors.warning : colors.textMuted)),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          subtitle.isNotEmpty && isShell ? subtitle.replaceAll('\n', ' ') : (part.name ?? 'tool'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: colors.text),
-                        ),
-                      ),
-                      if (patch != null) ...[
-                        const SizedBox(width: 8),
-                        Text('+$additions', style: monoStyle(context, size: 11, color: colors.success, weight: FontWeight.w700)),
-                        const SizedBox(width: 4),
-                        Text('-$deletions', style: monoStyle(context, size: 11, color: colors.danger, weight: FontWeight.w700)),
-                      ],
-                    ],
-                  ),
-                  if (subtitle.isNotEmpty && !isShell)
-                    Text(
-                      subtitle.replaceAll('\n', ' '),
-                      maxLines: isSub ? 3 : 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: monoStyle(context, size: 11.5, color: colors.textMuted),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 6),
-            if (running) const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-            if (running && isShell && live)
-              IconButton(
-                tooltip: 'Stop command',
-                visualDensity: VisualDensity.compact,
-                iconSize: 19,
-                onPressed: () => c.interruptActive(),
-                icon: Icon(Icons.stop_circle_outlined, color: colors.danger),
-              ),
-            if (completed && !running) Text(isShell ? 'done' : 'ok', style: monoStyle(context, size: 11, color: colors.textMuted)),
-            if (error) Text('failed', style: monoStyle(context, size: 11, color: colors.danger)),
-            if (out.isNotEmpty || patch != null) ...[
-              const SizedBox(width: 4),
-              Icon((_expanded || live || error || patch != null) ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18, color: colors.textMuted),
-            ],
-          ],
-        ),
-      ),
-    );
-
-    final showDetails = _expanded || live || error;
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      decoration: BoxDecoration(color: colors.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: colors.border)),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          header,
-          if (imageUrl != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-              child: GestureDetector(
-                onTap: () {
-                  final bytes = _decodeDataUrl(imageUrl);
-                  if (bytes != null) Navigator.of(context).push(MaterialPageRoute(builder: (_) => InteractiveImageViewer(bytes: bytes, title: '${part.name} preview')));
-                },
-                child: SizedBox(height: 150, child: ClipRRect(borderRadius: BorderRadius.circular(8), child: PinchableImage(dataUrl: imageUrl))),
-              ),
-            ),
-          if (showDetails && patch != null && patch.trim().isNotEmpty && !running)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  ClipRRect(borderRadius: BorderRadius.circular(8), child: ConstrainedBox(constraints: const BoxConstraints(maxHeight: 220), child: SingleChildScrollView(child: DiffView(patch: patch, sideBySide: false)))),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      if (file.isNotEmpty)
-                        Expanded(
-                          child: TextButton.icon(
-                            style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6), alignment: Alignment.centerLeft),
-                            onPressed: () {
-                              if (onJumpDiff != null) {
-                                onJumpDiff!(file);
-                              } else if (c.activeSessionId != null) {
-                                c.fetchSessionDiff();
-                                c.notifyUser('Changes', 'Open Files → Diffs to review ${file.split('/').last}.');
-                              }
-                            },
-                            icon: const Icon(Icons.my_location_rounded, size: 15),
-                            label: Text('Jump to diff · ${file.split('/').last}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
-                          ),
-                        )
-                      else
-                        const Spacer(),
-                      TextButton.icon(
-                        style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6)),
-                        onPressed: () => showAppSheet<void>(
-                          context,
-                          builder: (ctx) => Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SheetHeader('Diff · ${file.isEmpty ? part.name ?? 'tool' : file.split('/').last}', subtitle: file, trailing: StatefulBuilder(builder: (ctx2, setS) {
-                                var side = false;
-                                return IconButton(
-                                  tooltip: 'Side-by-side',
-                                  icon: const Icon(Icons.compare_arrows_rounded),
-                                  onPressed: () => setS(() => side = !side),
-                                );
-                              })),
-                              Flexible(child: SingleChildScrollView(padding: const EdgeInsets.all(12), child: DiffView(patch: patch, sideBySide: true))),
-                            ],
-                          ),
-                        ),
-                        icon: const Icon(Icons.open_in_full_rounded, size: 15),
-                        label: const Text('Diff', style: TextStyle(fontSize: 12)),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          if (showDetails && out.isNotEmpty && !isSub && patch == null)
-            Container(
-              decoration: BoxDecoration(color: colors.codeBackground, border: Border(top: BorderSide(color: colors.border))),
-              padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 160),
-                      child: SingleChildScrollView(
-                        child: _wrap
-                            ? SelectableText(out.length > 6000 ? '${out.substring(0, 6000)}\n…' : out, style: monoStyle(context, size: 11.5, color: error ? colors.danger : colors.textMuted, height: 1.45))
-                            : SingleChildScrollView(
-                                scrollDirection: Axis.horizontal,
-                                child: SelectableText(out.length > 6000 ? '${out.substring(0, 6000)}\n…' : out, style: monoStyle(context, size: 11.5, color: error ? colors.danger : colors.textMuted, height: 1.45)),
-                              ),
-                      ),
-                    ),
-                  ),
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: _wrap ? 'Horizontal scroll' : 'Wrap lines',
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 16,
-                        onPressed: () => setState(() => _wrap = !_wrap),
-                        icon: Icon(_wrap ? Icons.wrap_text_rounded : Icons.view_column_outlined, color: _wrap ? colors.primary : colors.textMuted),
-                      ),
-                      if (isShell && sid != null)
-                        IconButton(
-                          tooltip: 'Watch in Terminal',
-                          visualDensity: VisualDensity.compact,
-                          iconSize: 16,
-                          onPressed: () => c.openAgentTerminal(sid),
-                          icon: Icon(Icons.open_in_new_rounded, color: colors.textMuted),
-                        ),
-                      IconButton(
-                        tooltip: 'Fullscreen output',
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 16,
-                        onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FullscreenCodePage(code: out, language: isShell ? 'ansi shell' : null, title: part.name ?? 'Output'))),
-                        icon: Icon(Icons.open_in_full_rounded, color: colors.textMuted),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          if (error && (st?.errorText ?? '').isNotEmpty)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(9),
-              color: colors.dangerSoft,
-              child: Text(st!.errorText!, style: monoStyle(context, size: 11.5, color: colors.danger, height: 1.4)),
-            ),
-        ],
-      ),
-    );
-  }
 }
 
 class _ShellMessage extends StatefulWidget {
@@ -916,20 +616,31 @@ class _ShellMessageState extends State<_ShellMessage> {
     final running = widget.message.shellStatus == 'running';
     final sid = widget.sessionId ?? c.activeSessionId;
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(color: colors.codeBackground, borderRadius: BorderRadius.circular(12), border: Border.all(color: colors.border)),
+      margin: const EdgeInsets.only(bottom: 4),
+      decoration: BoxDecoration(
+        color: colors.codeBackground,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colors.border),
+      ),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
-            padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+            padding: const EdgeInsets.fromLTRB(12, 7, 6, 7),
             color: colors.surfaceRaised,
             child: Row(
               children: [
                 Icon(Icons.terminal_rounded, size: 15, color: colors.primary),
                 const SizedBox(width: 6),
-                Expanded(child: Text('\$ ${widget.message.shellCommand ?? ''}', maxLines: 2, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 12, color: colors.text, weight: FontWeight.w600))),
+                Expanded(
+                  child: Text(
+                    '\$ ${widget.message.shellCommand ?? ''}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: monoStyle(context, size: 12, color: colors.text, weight: FontWeight.w600),
+                  ),
+                ),
                 if (running)
                   IconButton(
                     visualDensity: VisualDensity.compact,
@@ -980,7 +691,15 @@ class _ShellMessageState extends State<_ShellMessage> {
                       visualDensity: VisualDensity.compact,
                       tooltip: 'Fullscreen',
                       iconSize: 17,
-                      onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FullscreenCodePage(code: '\$ ${widget.message.shellCommand ?? ''}\n$out', language: 'shell', title: 'Shell'))),
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => FullscreenCodePage(
+                            code: '\$ ${widget.message.shellCommand ?? ''}\n$out',
+                            language: 'shell',
+                            title: 'Shell',
+                          ),
+                        ),
+                      ),
                       icon: Icon(Icons.open_in_full_rounded, color: colors.textMuted),
                     ),
                 ],
@@ -988,7 +707,10 @@ class _ShellMessageState extends State<_ShellMessage> {
             ),
           ],
           if (widget.message.shellExit != null && widget.message.shellExit != 0)
-            Padding(padding: const EdgeInsets.fromLTRB(10, 0, 10, 8), child: Text('exit ${widget.message.shellExit}', style: monoStyle(context, size: 11, color: colors.danger))),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: Text('exit ${widget.message.shellExit}', style: monoStyle(context, size: 11, color: colors.danger)),
+            ),
         ],
       ),
     );
@@ -1013,7 +735,9 @@ class _PermissionCardState extends State<PermissionCard> {
   void initState() {
     super.initState();
     final exp = widget.request.expiresAt;
-    _deadline = exp == null ? DateTime.now().add(const Duration(seconds: 120)).millisecondsSinceEpoch : (exp < 100000000000 ? exp * 1000 : exp);
+    _deadline = exp == null
+        ? DateTime.now().add(const Duration(seconds: 120)).millisecondsSinceEpoch
+        : (exp < 100000000000 ? exp * 1000 : exp);
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() {});
     });
@@ -1045,9 +769,25 @@ class _PermissionCardState extends State<PermissionCard> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SheetHeader('Permission details', subtitle: '${req.action} · risk ${req.riskLevel}'),
-            Panel(child: SelectableText(const JsonEncoder.withIndent('  ').convert({'id': req.id, 'sessionID': req.sessionID, 'action': req.action, 'resources': req.resources, 'save': req.save, 'message': req.message, 'metadata': req.metadata}), style: monoStyle(context, size: 11.5, height: 1.45))),
+            Panel(
+              child: SelectableText(
+                const JsonEncoder.withIndent('  ').convert({
+                  'id': req.id,
+                  'sessionID': req.sessionID,
+                  'action': req.action,
+                  'resources': req.resources,
+                  'save': req.save,
+                  'message': req.message,
+                  'metadata': req.metadata,
+                }),
+                style: monoStyle(context, size: 11.5, height: 1.45),
+              ),
+            ),
             const SizedBox(height: 12),
-            Text('Allowed on desktop: SOCKS/PROXY for local LAN access is not required. Use Allow Always to remember this rule on the desktop.', style: TextStyle(fontSize: 12, color: colors.textMuted, height: 1.4)),
+            Text(
+              'Use Always to save this permission rule on the desktop.',
+              style: TextStyle(fontSize: 12, color: colors.textMuted, height: 1.4),
+            ),
           ],
         ),
       ),
@@ -1062,33 +802,49 @@ class _PermissionCardState extends State<PermissionCard> {
     final col = riskHigh ? colors.danger : (req.riskLevel == 'medium' ? colors.warning : colors.primary);
     final rem = _remaining;
     final expired = rem <= 0;
+
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(color: colors.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: col.withValues(alpha: 0.55))),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: col.withValues(alpha: 0.55)),
+      ),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-            color: col.withValues(alpha: 0.12),
+            padding: const EdgeInsets.fromLTRB(14, 9, 10, 9),
+            color: col.withValues(alpha: 0.1),
             child: Row(
               children: [
                 Icon(riskHigh ? Icons.warning_amber_rounded : Icons.shield_outlined, size: 18, color: col),
                 const SizedBox(width: 8),
-                Expanded(child: Text('${req.action} permission', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: colors.text))),
+                Expanded(
+                  child: Text(
+                    '${req.action} permission',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: colors.text),
+                  ),
+                ),
                 Pill(label: req.riskLevel.toUpperCase(), color: col),
                 const SizedBox(width: 6),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                  decoration: BoxDecoration(color: (expired ? colors.danger : colors.surfaceHigh), borderRadius: BorderRadius.circular(6)),
-                  child: Text(expired ? 'expired' : '${rem ~/ 60}:${(rem % 60).toString().padLeft(2, '0')}', style: monoStyle(context, size: 11.5, color: expired ? Colors.white : colors.text, weight: FontWeight.w700)),
+                  decoration: BoxDecoration(
+                    color: expired ? colors.dangerSoft : colors.surfaceHigh,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    expired ? 'expired' : '${rem ~/ 60}:${(rem % 60).toString().padLeft(2, '0')}',
+                    style: monoStyle(context, size: 11.5, color: expired ? colors.danger : colors.text, weight: FontWeight.w700),
+                  ),
                 ),
               ],
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 8, 10),
+            padding: const EdgeInsets.fromLTRB(14, 10, 10, 12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -1098,10 +854,19 @@ class _PermissionCardState extends State<PermissionCard> {
                       padding: const EdgeInsets.only(bottom: 3),
                       child: Text(r, maxLines: 2, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 12, color: colors.text)),
                     ),
-                if (req.resources.length > 4) Text('+${req.resources.length - 4} more resources', style: TextStyle(fontSize: 12, color: colors.textMuted)),
-                if (req.message != null && req.message!.trim().isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text(req.message!, style: TextStyle(fontSize: 12.5, color: colors.textMuted, height: 1.35))),
-                const SizedBox(height: 8),
-                Row(
+                if (req.resources.length > 4)
+                  Text('+${req.resources.length - 4} more resources', style: TextStyle(fontSize: 12, color: colors.textMuted)),
+                if (req.message != null && req.message!.trim().isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(req.message!, style: TextStyle(fontSize: 12.5, color: colors.textMuted, height: 1.35)),
+                  ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     TextButton.icon(
                       style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6)),
@@ -1109,25 +874,36 @@ class _PermissionCardState extends State<PermissionCard> {
                       icon: const Icon(Icons.info_outline_rounded, size: 16),
                       label: const Text('Details', style: TextStyle(fontSize: 12.5)),
                     ),
-                    const Spacer(),
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
-                      alignment: WrapAlignment.end,
                       children: [
                         OutlinedButton(
                           onPressed: _busy || expired ? null : () => _reply('reject'),
-                          style: OutlinedButton.styleFrom(foregroundColor: colors.danger, side: BorderSide(color: colors.danger.withValues(alpha: 0.5)), padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6), minimumSize: const Size(0, 34)),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: colors.danger,
+                            side: BorderSide(color: colors.danger.withValues(alpha: 0.5)),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                            minimumSize: const Size(0, 36),
+                          ),
                           child: const Text('Reject', style: TextStyle(fontSize: 12.5)),
                         ),
                         FilledButton.tonal(
                           onPressed: _busy || expired ? null : () => _reply('once'),
-                          style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6), minimumSize: const Size(0, 34)),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                            minimumSize: const Size(0, 36),
+                          ),
                           child: const Text('Allow once', style: TextStyle(fontSize: 12.5)),
                         ),
                         FilledButton(
                           onPressed: _busy || expired ? null : () => _reply('always'),
-                          style: FilledButton.styleFrom(backgroundColor: col, foregroundColor: colors.onPrimary, padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6), minimumSize: const Size(0, 34)),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: col,
+                            foregroundColor: colors.onPrimary,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                            minimumSize: const Size(0, 36),
+                          ),
                           child: const Text('Always', style: TextStyle(fontSize: 12.5)),
                         ),
                       ],
@@ -1139,8 +915,18 @@ class _PermissionCardState extends State<PermissionCard> {
                     padding: const EdgeInsets.only(top: 6),
                     child: Row(
                       children: [
-                        Expanded(child: Text('This request timed out. It may already be gone on the desktop.', style: TextStyle(fontSize: 11.5, color: colors.textMuted))),
-                        TextButton(onPressed: () { setState(() => _deadline = DateTime.now().add(const Duration(seconds: 60)).millisecondsSinceEpoch); }, child: const Text('Extend')),
+                        Expanded(
+                          child: Text(
+                            'This request timed out.',
+                            style: TextStyle(fontSize: 11.5, color: colors.textMuted),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            setState(() => _deadline = DateTime.now().add(const Duration(seconds: 60)).millisecondsSinceEpoch);
+                          },
+                          child: const Text('Extend'),
+                        ),
                       ],
                     ),
                   ),
@@ -1153,8 +939,7 @@ class _PermissionCardState extends State<PermissionCard> {
   }
 }
 
-/// Interactive question card built from a form. Supports single select,
-/// multi select and custom text answers.
+/// Interactive Claude-style question card built from a [FormInfo].
 class FormCard extends StatefulWidget {
   final FormInfo form;
   const FormCard({super.key, required this.form});
@@ -1232,45 +1017,56 @@ class _FormCardState extends State<FormCard> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final form = widget.form;
+    final visibleFields = form.fields.where((f) => !f.hidden).toList();
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(color: colors.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: colors.secondary.withValues(alpha: 0.5))),
-      clipBehavior: Clip.antiAlias,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: colors.borderStrong),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(
-            padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
-            color: colors.secondary.withValues(alpha: 0.12),
-            child: Row(
-              children: [
-                Icon(Icons.help_outline_rounded, size: 18, color: colors.secondary),
-                const SizedBox(width: 8),
-                Expanded(child: Text(form.title.isEmpty ? 'Question from agent' : form.title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: colors.text))),
-                Pill(label: '${form.fields.where((f) => !f.hidden).length} question${form.fields.where((f) => !f.hidden).length == 1 ? '' : 's'}', color: colors.secondary),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final f in form.fields.where((f) => !f.hidden)) _field(context, f),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    TextButton(onPressed: _busy ? null : _cancel, child: Text('Cancel', style: TextStyle(color: colors.textMuted))),
-                    const Spacer(),
-                    FilledButton.icon(
-                      onPressed: _busy || !_valid ? null : _submit,
-                      icon: _busy ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send_rounded, size: 16),
-                      label: const Text('Send answer'),
-                    ),
-                  ],
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  form.title.isEmpty ? 'Question ${visibleFields.length > 1 ? '1 of ${visibleFields.length}' : 'from agent'}' : form.title,
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: colors.textMuted),
                 ),
-              ],
-            ),
+              ),
+              if (visibleFields.isNotEmpty)
+                Pill(label: '${visibleFields.length}q', color: colors.primary),
+            ],
+          ),
+          const SizedBox(height: 8),
+          for (final f in visibleFields) _field(context, f),
+          const SizedBox(height: 6),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              TextButton(
+                onPressed: _busy ? null : _cancel,
+                child: Text('Cancel', style: TextStyle(color: colors.textMuted)),
+              ),
+              FilledButton(
+                onPressed: _busy || !_valid ? null : _submit,
+                style: FilledButton.styleFrom(
+                  backgroundColor: colors.primary,
+                  foregroundColor: colors.onPrimary,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                ),
+                child: _busy
+                    ? SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: colors.onPrimary))
+                    : const Text('Send answer'),
+              ),
+            ],
           ),
         ],
       ),
@@ -1288,28 +1084,39 @@ class _FormCardState extends State<FormCard> {
         children: [
           Row(
             children: [
-              Expanded(child: Text(f.title.isEmpty ? f.key : f.title, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: colors.text, height: 1.3))),
-              if (f.required) Text('required', style: TextStyle(fontSize: 10.5, color: colors.warning, fontWeight: FontWeight.w600)),
-              if (f.isMulti) Padding(padding: const EdgeInsets.only(left: 6), child: Text('multi', style: TextStyle(fontSize: 10.5, color: colors.textFaint))),
+              Expanded(
+                child: Text(
+                  f.title.isEmpty ? f.key : f.title,
+                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: colors.text, height: 1.3),
+                ),
+              ),
+              if (f.required)
+                Text('required', style: TextStyle(fontSize: 11, color: colors.warning, fontWeight: FontWeight.w600)),
             ],
           ),
-          if (f.description != null && f.description!.trim().isNotEmpty) Padding(padding: const EdgeInsets.only(top: 2), child: Text(f.description!, style: TextStyle(fontSize: 12.5, color: colors.textMuted, height: 1.35))),
+          if (f.description != null && f.description!.trim().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(f.description!, style: TextStyle(fontSize: 12.5, color: colors.textMuted, height: 1.35)),
+            ),
           if (f.options.isNotEmpty) ...[
-            const SizedBox(height: 7),
-            for (final o in f.options)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: _optionTile(context, f, o, sel),
-              ),
+            const SizedBox(height: 8),
+            for (var i = 0; i < f.options.length; i++) ...[
+              _optionTile(context, f, f.options[i], sel),
+              if (i < f.options.length - 1) Divider(height: 1, color: colors.border),
+            ],
           ],
           if (f.custom || f.options.isEmpty) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             TextField(
               controller: customCtrl,
               onChanged: (_) => setState(() => _answers[f.key] = null),
               minLines: 1,
               maxLines: 3,
-              decoration: InputDecoration(hintText: f.placeholder ?? (f.options.isEmpty ? 'Type your answer…' : 'Or type a custom answer…'), isDense: true),
+              decoration: InputDecoration(
+                hintText: f.placeholder ?? (f.options.isEmpty ? 'Type your answer…' : 'Or type a custom answer…'),
+                isDense: true,
+              ),
             ),
           ],
         ],
@@ -1338,19 +1145,25 @@ class _FormCardState extends State<FormCard> {
           }
         });
       },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(color: selected ? colors.primary.withValues(alpha: 0.14) : colors.surfaceRaised, borderRadius: BorderRadius.circular(10), border: Border.all(color: selected ? colors.primary : colors.border)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 11),
         child: Row(
           children: [
-            Icon(f.isMulti ? (selected ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded) : (selected ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded), size: 18, color: selected ? colors.primary : colors.textMuted),
-            const SizedBox(width: 8),
+            Icon(
+              f.isMulti
+                  ? (selected ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded)
+                  : (selected ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded),
+              size: 19,
+              color: selected ? colors.primary : colors.textMuted,
+            ),
+            const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(o.label, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: colors.text)),
-                  if (o.description != null && o.description!.isNotEmpty) Text(o.description!, style: TextStyle(fontSize: 11.5, color: colors.textMuted, height: 1.3)),
+                  Text(o.label, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: colors.text)),
+                  if (o.description != null && o.description!.isNotEmpty)
+                    Text(o.description!, style: TextStyle(fontSize: 12, color: colors.textMuted, height: 1.3)),
                 ],
               ),
             ),

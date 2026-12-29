@@ -30,6 +30,7 @@ class HarvisAudioHandler extends BaseAudioHandler {
     required String title,
     required String artist,
     Duration? duration,
+    Uri? artUri,
   }) async {
     active = title.isNotEmpty || artist.isNotEmpty;
     if (!active) {
@@ -43,6 +44,7 @@ class HarvisAudioHandler extends BaseAudioHandler {
       title: title.isEmpty ? 'Desktop media' : title,
       artist: artist,
       duration: duration,
+      artUri: artUri,
     );
     queue.value = [item];
     mediaItem.add(item);
@@ -113,8 +115,10 @@ Future<HarvisAudioHandler> initAudio() {
     config: const AudioServiceConfig(
       androidNotificationChannelId: 'com.example.harvis_mobile.audio',
       androidNotificationChannelName: 'HARVIS desktop playback',
-      androidNotificationOngoing: true,
-      androidStopForegroundOnPause: true,
+      // Keep the foreground service (and so the app process) alive while the
+      // desktop is paused, so the notification can still resume playback.
+      androidNotificationOngoing: false,
+      androidStopForegroundOnPause: false,
       androidNotificationClickStartsActivity: true,
     ),
   );
