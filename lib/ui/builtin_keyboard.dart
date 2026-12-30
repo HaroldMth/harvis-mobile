@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData, HapticFeedback;
 
 import '../core/theme.dart';
-import 'harv_icons.dart';
+import 'harvis_icons.dart';
 
 /// In-app keyboard modeled on the `keyboard.html` reference deck.
 ///

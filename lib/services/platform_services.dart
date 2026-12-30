@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -74,6 +75,7 @@ class DeviceServices implements PlatformServices {
   String _elevenLabsApiKey = '';
   String? _lastTtsError;
   int _speakSeq = 0;
+  bool _multiChunkActive = false;
 
   @override
   String get elevenLabsApiKey => _elevenLabsApiKey;
@@ -118,10 +120,10 @@ class DeviceServices implements PlatformServices {
     } catch (_) {}
     try {
       _elevenPlayer.onPlayerComplete.listen((_) {
-        _speaking.value = false;
+        if (!_multiChunkActive) _speaking.value = false;
       });
       _elevenPlayer.onPlayerStateChanged.listen((state) {
-        if (state == PlayerState.completed || state == PlayerState.stopped) {
+        if ((state == PlayerState.completed || state == PlayerState.stopped) && !_multiChunkActive) {
           _speaking.value = false;
         }
       });
@@ -220,15 +222,61 @@ class DeviceServices implements PlatformServices {
   }
 
   /// Strips Markdown formatting while preserving Eleven v3 `[audio tags]`.
-  static String cleanForElevenLabs(String raw) {
+  static String cleanForElevenLabs(String raw, {int maxLength = 8000}) {
     var s = raw
         .replaceAll(RegExp(r'```[\s\S]*?```'), ' code block. ')
         .replaceAllMapped(RegExp(r'\[([^\]]+)\]\([^)]+\)'), (m) => m.group(1) ?? '')
         .replaceAll(RegExp(r'[*_`#>|]+'), ' ')
+        .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
-    if (s.length > 2400) s = s.substring(0, 2400);
+    if (maxLength > 0 && s.length > maxLength) s = s.substring(0, maxLength);
     return s;
+  }
+
+  /// Splits cleaned text into natural ~[maxChars] chunks at sentence boundaries
+  /// so `eleven_v3` returns audio quickly without hitting request timeouts.
+  static List<String> chunkTextForElevenLabs(String clean, {int maxChars = 520}) {
+    if (clean.isEmpty) return const [];
+    if (clean.length <= maxChars) return [clean];
+    final out = <String>[];
+    var remaining = clean.trim();
+    while (remaining.isNotEmpty) {
+      if (remaining.length <= maxChars) {
+        out.add(remaining);
+        break;
+      }
+      var splitAt = -1;
+      // Prefer sentence endings (. ! ? or ellipsis) near the target window.
+      for (var i = maxChars; i >= (maxChars * 0.45).round(); i--) {
+        final ch = remaining[i - 1];
+        final next = i < remaining.length ? remaining[i] : ' ';
+        if ((ch == '.' || ch == '!' || ch == '?' || ch == '…') && (next == ' ' || next == '[')) {
+          splitAt = i;
+          break;
+        }
+      }
+      if (splitAt < 0) {
+        for (var i = maxChars; i >= (maxChars * 0.4).round(); i--) {
+          final ch = remaining[i - 1];
+          if (ch == ' ' || ch == ',' || ch == ';' || ch == '—') {
+            splitAt = i;
+            break;
+          }
+        }
+      }
+      if (splitAt < 0) splitAt = maxChars;
+      // Avoid cutting inside an ElevenLabs [audio tag].
+      final open = remaining.lastIndexOf('[', splitAt - 1);
+      final close = open >= 0 ? remaining.indexOf(']', open) : -1;
+      if (open > 0 && close >= splitAt) {
+        splitAt = open;
+      }
+      final chunk = remaining.substring(0, splitAt).trim();
+      if (chunk.isNotEmpty) out.add(chunk);
+      remaining = remaining.substring(splitAt).trim();
+    }
+    return out;
   }
 
   /// Removes `[square bracket]` v3 cues before sending to Android's native TTS.
@@ -261,10 +309,12 @@ class DeviceServices implements PlatformServices {
   Future<Uint8List?> _fetchDirectElevenLabs(String text) async {
     final key = _elevenLabsApiKey.trim();
     if (key.isEmpty) return null;
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
     try {
       final voice = Uri.encodeComponent(_voiceId);
-      final uri = Uri.parse('https://api.elevenlabs.io/v1/text-to-speech/$voice?output_format=mp3_44100_128');
+      // Use /stream so ElevenLabs sends headers + initial audio in ~1-2s instead of
+      // buffering the entire eleven_v3 file server-side (~30s+ on longer text).
+      final uri = Uri.parse('https://api.elevenlabs.io/v1/text-to-speech/$voice/stream?output_format=mp3_44100_128');
       final req = await client.postUrl(uri);
       req.headers.set('xi-api-key', key);
       req.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
@@ -276,9 +326,9 @@ class DeviceServices implements PlatformServices {
       }));
       req.contentLength = payload.length;
       req.add(payload);
-      final resp = await req.close().timeout(const Duration(seconds: 30));
+      final resp = await req.close().timeout(const Duration(seconds: 25));
       final builder = BytesBuilder(copy: false);
-      await for (final chunk in resp) {
+      await for (final chunk in resp.timeout(const Duration(seconds: 45))) {
         builder.add(chunk);
       }
       final bytes = builder.takeBytes();
@@ -296,6 +346,84 @@ class DeviceServices implements PlatformServices {
     }
   }
 
+  Future<Uint8List?> _synthesizeElevenLabsChunk(String chunkText) async {
+    Uint8List? audioBytes;
+    if (_elevenLabsApiKey.isNotEmpty) {
+      audioBytes = await _fetchDirectElevenLabs(chunkText);
+    }
+    if (audioBytes == null && _companion != null) {
+      try {
+        audioBytes = await _companion!.synthesizeSpeech(
+          chunkText,
+          voiceId: _voiceId,
+          modelId: _modelId,
+        );
+      } catch (e) {
+        _lastTtsError = '$e';
+      }
+    }
+    return audioBytes;
+  }
+
+  Future<void> _playRemainingChunks(
+    int seq,
+    List<String> chunks,
+    Future<Uint8List?> nextFuture,
+    String cacheDirPath,
+  ) async {
+    try {
+      for (var i = 1; i < chunks.length; i++) {
+        if (seq != _speakSeq) return;
+        final curBytes = await nextFuture;
+        if (seq != _speakSeq) return;
+        if (curBytes == null || curBytes.isEmpty) {
+          break;
+        }
+        // Start fetching chunk i+1 while chunk i plays.
+        final upcoming = (i + 1 < chunks.length)
+            ? _synthesizeElevenLabsChunk(chunks[i + 1])
+            : Future<Uint8List?>.value(null);
+        // Wait for previous chunk playback to finish before starting the next.
+        await _waitPlayerDone(seq);
+        if (seq != _speakSeq) return;
+        final file = File('$cacheDirPath/harvis_eleven_tts_${i % 2}.mp3');
+        await file.writeAsBytes(curBytes, flush: true);
+        if (seq != _speakSeq) return;
+        await _elevenPlayer.play(DeviceFileSource(file.path));
+        nextFuture = upcoming;
+      }
+      await _waitPlayerDone(seq);
+    } catch (e) {
+      _lastTtsError = 'Audio playback failed: $e';
+    } finally {
+      if (seq == _speakSeq) {
+        _multiChunkActive = false;
+        _speaking.value = false;
+      }
+    }
+  }
+
+  Future<void> _waitPlayerDone(int seq) async {
+    if (seq != _speakSeq) return;
+    if (_elevenPlayer.state != PlayerState.playing) return;
+    final done = Completer<void>();
+    late final StreamSubscription<void> subComplete;
+    late final StreamSubscription<PlayerState> subState;
+    void finish() {
+      if (!done.isCompleted) done.complete();
+    }
+    subComplete = _elevenPlayer.onPlayerComplete.listen((_) => finish());
+    subState = _elevenPlayer.onPlayerStateChanged.listen((s) {
+      if (s == PlayerState.completed || s == PlayerState.stopped) finish();
+    });
+    try {
+      await done.future.timeout(const Duration(minutes: 3), onTimeout: () {});
+    } finally {
+      await subComplete.cancel();
+      await subState.cancel();
+    }
+  }
+
   @override
   Future<bool> speak(String text, {bool allowFallback = true}) async {
     final seq = ++_speakSeq;
@@ -308,35 +436,32 @@ class DeviceServices implements PlatformServices {
     _speaking.value = true;
 
     if (_useElevenLabs) {
-      Uint8List? audioBytes;
-      if (_elevenLabsApiKey.isNotEmpty) {
-        audioBytes = await _fetchDirectElevenLabs(clean);
-      }
-      if (audioBytes == null && _companion != null) {
-        try {
-          audioBytes = await _companion!.synthesizeSpeech(
-            clean,
-            voiceId: _voiceId,
-            modelId: _modelId,
-          );
-        } catch (e) {
-          _lastTtsError = '$e';
-        }
-      }
-      if (audioBytes == null && _lastTtsError == null && _elevenLabsApiKey.isEmpty && _companion == null) {
+      final chunks = chunkTextForElevenLabs(clean);
+      if (_elevenLabsApiKey.isEmpty && _companion == null) {
         _lastTtsError = 'No ElevenLabs API key configured (add in Settings or import from ~/.tokens).';
-      }
-      if (seq != _speakSeq) return false;
-      if (audioBytes != null && audioBytes.isNotEmpty) {
-        try {
-          final dir = await getTemporaryDirectory();
-          final file = File('${dir.path}/harvis_eleven_tts.mp3');
-          await file.writeAsBytes(audioBytes, flush: true);
-          if (seq != _speakSeq) return false;
-          await _elevenPlayer.play(DeviceFileSource(file.path));
-          return true;
-        } catch (e) {
-          _lastTtsError = 'Audio playback failed: $e';
+      } else if (chunks.isNotEmpty) {
+        final firstBytes = await _synthesizeElevenLabsChunk(chunks[0]);
+        if (seq != _speakSeq) return false;
+        if (firstBytes != null && firstBytes.isNotEmpty) {
+          try {
+            final dir = await getTemporaryDirectory();
+            final file = File('${dir.path}/harvis_eleven_tts_0.mp3');
+            await file.writeAsBytes(firstBytes, flush: true);
+            if (seq != _speakSeq) return false;
+            final multi = chunks.length > 1;
+            _multiChunkActive = multi;
+            final nextFuture = multi
+                ? _synthesizeElevenLabsChunk(chunks[1])
+                : Future<Uint8List?>.value(null);
+            await _elevenPlayer.play(DeviceFileSource(file.path));
+            if (multi) {
+              unawaited(_playRemainingChunks(seq, chunks, nextFuture, dir.path));
+            }
+            return true;
+          } catch (e) {
+            _multiChunkActive = false;
+            _lastTtsError = 'Audio playback failed: $e';
+          }
         }
       }
       if (!allowFallback) {
@@ -370,6 +495,7 @@ class DeviceServices implements PlatformServices {
   @override
   Future<void> stopSpeaking() async {
     _speakSeq++;
+    _multiChunkActive = false;
     try {
       await _elevenPlayer.stop();
     } catch (_) {}

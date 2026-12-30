@@ -163,6 +163,7 @@ Strict placement & safety rules:
     final dirs = <String>[];
     final m = RegExp(r'^(/home/[^/]+|/Users/[^/]+)').firstMatch(workspace);
     if (m != null) dirs.add(m.group(1)!);
+    if (!dirs.contains('/home/harold')) dirs.add('/home/harold');
     if (workspace.isNotEmpty && !dirs.contains(workspace)) dirs.add(workspace);
     return dirs;
   }
@@ -346,6 +347,9 @@ Strict placement & safety rules:
 
   // Read-only agent terminals (per session) & cross-tab navigation state
   final Map<String, AgentTerminalEntry> _agentTerminals = {};
+  final Map<String, Set<String>> _agentLoggedEvents = {};
+  final Map<String, String> _agentToolNames = {};
+  final Set<String> _agentClosedSessions = {};
   List<AgentTerminalEntry> get agentTerminals {
     final list = _agentTerminals.values.toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -978,9 +982,20 @@ Strict placement & safety rules:
   }
 
   void openAgentTerminal(String sessionId) {
+    _agentClosedSessions.remove(sessionId);
     _ensureAgentTerminal(sessionId, backfill: true);
     focusAgentTerminalSessionId = sessionId;
     requestedTab = 2;
+    _notify();
+  }
+
+  void closeAgentTerminal(String sessionId) {
+    _agentTerminals.remove(sessionId);
+    _agentLoggedEvents.remove(sessionId);
+    _agentClosedSessions.add(sessionId);
+    if (focusAgentTerminalSessionId == sessionId) {
+      focusAgentTerminalSessionId = null;
+    }
     _notify();
   }
 
@@ -1000,7 +1015,9 @@ Strict placement & safety rules:
     final title = match.isEmpty ? 'Agent' : match.first.displayTitle;
     if (existing != null) {
       existing.title = title;
+      existing.active = runningSessions.contains(sid);
       existing.updatedAt = DateTime.now().millisecondsSinceEpoch;
+      if (backfill) _syncAgentTerminalFromMessages(sid);
       return existing;
     }
     final term = xterm.Terminal(maxLines: 2500);
@@ -1013,38 +1030,142 @@ Strict placement & safety rules:
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
     _agentTerminals[sid] = entry;
-    if (backfill) {
-      final msgs = _messages[sid] ?? const <SessionMessage>[];
-      for (final m in msgs) {
-        if (m.type == 'shell') {
-          if ((m.shellCommand ?? '').isNotEmpty) {
-            term.write('\x1b[1;32m\$ ${m.shellCommand}\x1b[0m\r\n');
+    _agentLoggedEvents.putIfAbsent(sid, () => <String>{});
+    if (backfill) _syncAgentTerminalFromMessages(sid);
+    return entry;
+  }
+
+  void _syncAgentTerminalFromMessages(String sid) {
+    final entry = _agentTerminals[sid];
+    if (entry == null) return;
+    final logged = _agentLoggedEvents.putIfAbsent(sid, () => <String>{});
+    final msgs = _messages[sid] ?? const <SessionMessage>[];
+    for (var mi = 0; mi < msgs.length; mi++) {
+      final m = msgs[mi];
+      if (m.type == 'shell') {
+        final shellId = m.id.isNotEmpty ? m.id : 'shell_$mi';
+        if (logged.add('shell_in:$shellId') && (m.shellCommand ?? '').isNotEmpty) {
+          _writeAgentRaw(entry, '\x1b[1;32m\$ ${m.shellCommand}\x1b[0m\n');
+        }
+        if (logged.add('shell_out:$shellId') && (m.shellOutput ?? '').trim().isNotEmpty) {
+          _writeAgentRaw(entry, '${_clipTerminalText(m.shellOutput!, maxLines: 60)}\n');
+        }
+      } else if (m.type == 'assistant') {
+        final toolParts = m.content.where((p) => p.type == 'tool').toList();
+        for (var ti = 0; ti < toolParts.length; ti++) {
+          final part = toolParts[ti];
+          final callId = (part.toolId != null && part.toolId!.isNotEmpty) ? part.toolId! : '${m.id}_t$ti';
+          final name = part.name ?? _agentToolNames[callId] ?? 'tool';
+          final ts = part.toolState;
+          if (logged.add('in:$callId')) {
+            _logAgentToolInput(entry, name, ts?.input ?? const {}, rawText: ts?.inputText ?? '');
           }
-          if ((m.shellOutput ?? '').isNotEmpty) {
-            term.write('${m.shellOutput!.replaceAll('\n', '\r\n')}\r\n');
-          }
-        } else if (m.type == 'assistant') {
-          for (final part in m.content.where((p) => p.type == 'tool')) {
-            final name = part.name ?? 'tool';
-            final cmd = part.toolState?.input['command'];
-            term.write('\x1b[36m⚙ $name\x1b[0m${cmd != null ? ' \$ $cmd' : ''}\r\n');
-            final out = part.toolState?.outputText ?? '';
-            if (out.trim().isNotEmpty) {
-              final lines = out.trim().split('\n').take(40).join('\r\n');
-              term.write('$lines\r\n');
-            }
+          final status = ts?.status ?? '';
+          if (status == 'completed' && logged.add('out:$callId')) {
+            _logAgentToolOutput(entry, name, ts?.outputText ?? '');
+          } else if (status == 'error' && logged.add('err:$callId')) {
+            _logAgentToolError(entry, name, ts?.errorText ?? '', output: ts?.outputText ?? '');
           }
         }
       }
     }
-    return entry;
   }
 
-  void _writeAgentLog(String sid, String ansiText, {bool? active}) {
-    final entry = _ensureAgentTerminal(sid);
-    if (active != null) entry.active = active;
+  static String _clipTerminalText(String raw, {int maxLines = 50, int maxChars = 4000}) {
+    var text = raw.replaceAll('\r\n', '\n').trimRight();
+    if (text.length > maxChars) {
+      text = '${text.substring(0, maxChars)}\n… (truncated)';
+    }
+    final lines = text.split('\n');
+    if (lines.length > maxLines) {
+      return '${lines.take(maxLines).join('\n')}\n… (+${lines.length - maxLines} more lines)';
+    }
+    return text;
+  }
+
+  static String _formatToolInput(Map<String, dynamic> input, {String rawText = ''}) {
+    final cmd = '${input['command'] ?? ''}'.trim();
+    if (cmd.isNotEmpty) return '\$ $cmd';
+    final code = '${input['code'] ?? ''}'.trim();
+    if (code.isNotEmpty) return _clipTerminalText(code, maxLines: 40, maxChars: 2400);
+    if (input.isNotEmpty) {
+      try {
+        return _clipTerminalText(const JsonEncoder.withIndent('  ').convert(input), maxLines: 30, maxChars: 2000);
+      } catch (_) {
+        return _clipTerminalText('$input', maxLines: 20, maxChars: 1500);
+      }
+    }
+    if (rawText.trim().isNotEmpty) {
+      return _clipTerminalText(rawText, maxLines: 30, maxChars: 2000);
+    }
+    return '';
+  }
+
+  static String _extractEventToolOutput(Map<String, dynamic> data) {
+    final buf = StringBuffer();
+    for (final item in asList(data['content'])) {
+      final m = asMap(item);
+      final t = '${m['text'] ?? m['content'] ?? ''}'.trim();
+      if (t.isNotEmpty) {
+        if (buf.isNotEmpty) buf.writeln();
+        buf.write(t);
+      }
+    }
+    if (buf.isNotEmpty) return buf.toString();
+    final direct = '${data['output'] ?? ''}'.trim();
+    if (direct.isNotEmpty) return direct;
+    final meta = asMap(data['metadata']);
+    for (final k in const ['output', 'stdout', 'stderr', 'preview', 'message', 'status']) {
+      final v = '${meta[k] ?? ''}'.trim();
+      if (v.isNotEmpty) return v;
+    }
+    return '';
+  }
+
+  static String _extractEventToolError(dynamic err) {
+    if (err == null) return '';
+    if (err is String) return err.trim();
+    final m = asMap(err);
+    final msg = '${m['message'] ?? ''}'.trim();
+    if (msg.isNotEmpty) return msg;
+    final name = '${m['name'] ?? ''}'.trim();
+    return name;
+  }
+
+  void _writeAgentRaw(AgentTerminalEntry entry, String ansiText) {
     entry.updatedAt = DateTime.now().millisecondsSinceEpoch;
     entry.terminal.write(ansiText.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n'));
+  }
+
+  void _logAgentToolInput(AgentTerminalEntry entry, String name, Map<String, dynamic> input, {String rawText = ''}) {
+    final formatted = _formatToolInput(input, rawText: rawText);
+    _writeAgentRaw(entry, '\x1b[36m▶ $name\x1b[0m\n');
+    if (formatted.isNotEmpty) {
+      for (final line in formatted.split('\n')) {
+        _writeAgentRaw(entry, '  \x1b[90m│\x1b[0m $line\n');
+      }
+    }
+  }
+
+  void _logAgentToolOutput(AgentTerminalEntry entry, String name, String output) {
+    _writeAgentRaw(entry, '\x1b[32m✓ $name\x1b[0m\n');
+    if (output.trim().isNotEmpty) {
+      _writeAgentRaw(entry, '${_clipTerminalText(output, maxLines: 50)}\n');
+    }
+  }
+
+  void _logAgentToolError(AgentTerminalEntry entry, String name, String error, {String output = ''}) {
+    _writeAgentRaw(entry, '\x1b[31m✗ $name failed${error.isNotEmpty ? ': $error' : ''}\x1b[0m\n');
+    if (output.trim().isNotEmpty) {
+      _writeAgentRaw(entry, '${_clipTerminalText(output, maxLines: 40)}\n');
+    }
+  }
+
+  void _writeAgentLog(String sid, String ansiText, {bool? active, bool createIfClosed = false}) {
+    if (!createIfClosed && _agentClosedSessions.contains(sid) && !_agentTerminals.containsKey(sid)) return;
+    final entry = _ensureAgentTerminal(sid);
+    if (active != null) entry.active = active;
+    _writeAgentRaw(entry, ansiText);
   }
 
   Future<void> updateProfileWorkspace(String dir) async {
@@ -1269,6 +1390,9 @@ Strict placement & safety rules:
       _messages[id] = msgs.reversed.toList();
       _bumpMessages(id);
       _messagesLoading[id] = false;
+      if (_agentTerminals.containsKey(id)) {
+        _syncAgentTerminalFromMessages(id);
+      }
       try {
         if (activeSessionId != id) return;
         final perms = await t.listSessionPermissions(id);
@@ -1385,7 +1509,8 @@ Strict placement & safety rules:
         if (sid != null) {
           runningSessions.add(sid);
           turnStartedAt[sid] = DateTime.now().millisecondsSinceEpoch;
-          _writeAgentLog(sid, '\n\x1b[1;33m▶ Turn started\x1b[0m\n', active: true);
+          _agentClosedSessions.remove(sid);
+          _writeAgentLog(sid, '\n\x1b[1;33m▶ Turn started\x1b[0m\n', active: true, createIfClosed: true);
         }
         _notify();
         break;
@@ -1394,7 +1519,9 @@ Strict placement & safety rules:
           final aid = '${e.data['assistantMessageID'] ?? ''}';
           if (aid.isNotEmpty && _liveAssistantId[sid] != aid) _liveAssistantId[sid] = aid;
           runningSessions.add(sid);
-          _ensureAgentTerminal(sid).active = true;
+          if (!_agentClosedSessions.contains(sid)) {
+            _ensureAgentTerminal(sid).active = true;
+          }
         }
         _notify();
         break;
@@ -1437,24 +1564,40 @@ Strict placement & safety rules:
         }
         break;
       case 'session.tool.input.started':
+        if (sid != null) {
+          final callId = '${e.data['id'] ?? ''}';
+          final name = '${e.data['name'] ?? e.data['tool'] ?? 'tool'}';
+          if (callId.isNotEmpty) _agentToolNames[callId] = name;
+          _scheduleRefetch(sid);
+        }
+        break;
       case 'session.tool.input.ended':
-        if (sid != null) _scheduleRefetch(sid);
+        if (sid != null) {
+          _scheduleRefetch(sid);
+        }
         break;
       case 'session.tool.input.delta':
         break;
       case 'session.tool.called':
         if (sid != null) {
-          final tool = '${e.data['tool'] ?? e.data['name'] ?? 'tool'}';
+          final callId = '${e.data['id'] ?? ''}';
+          final tool = _agentToolNames[callId] ?? '${e.data['tool'] ?? e.data['name'] ?? 'tool'}';
           final input = asMap(e.data['input']);
-          final cmd = input['command'] ?? input['path'] ?? '';
-          _writeAgentLog(sid, '\x1b[36m⚙ $tool\x1b[0m${'$cmd'.isNotEmpty ? ' ($cmd)' : ''}\n', active: true);
+          if (!_agentClosedSessions.contains(sid)) {
+            final entry = _ensureAgentTerminal(sid)..active = true;
+            final key = callId.isNotEmpty ? 'in:$callId' : 'in_anon:${DateTime.now().microsecondsSinceEpoch}';
+            if ((_agentLoggedEvents[sid] ??= <String>{}).add(key)) {
+              _logAgentToolInput(entry, tool, input);
+            }
+          }
           _scheduleRefetch(sid);
         }
         break;
       case 'session.tool.progress':
         if (sid != null) {
-          final chunk = '${e.data['output'] ?? e.data['delta'] ?? e.data['message'] ?? ''}';
-          if (chunk.isNotEmpty) _writeAgentLog(sid, chunk);
+          final meta = asMap(e.data['metadata']);
+          final chunk = '${e.data['output'] ?? e.data['delta'] ?? e.data['message'] ?? meta['output'] ?? meta['stdout'] ?? meta['stderr'] ?? meta['preview'] ?? meta['message'] ?? ''}';
+          if (chunk.isNotEmpty) _writeAgentLog(sid, '$chunk\n');
           final nowMs = DateTime.now().millisecondsSinceEpoch;
           if (nowMs - (_progressAt[sid] ?? 0) > 1500) {
             _progressAt[sid] = nowMs;
@@ -1464,34 +1607,50 @@ Strict placement & safety rules:
         break;
       case 'session.tool.success':
         if (sid != null) {
-          final tool = '${e.data['tool'] ?? e.data['name'] ?? 'tool'}';
-          final out = '${e.data['output'] ?? ''}';
-          _writeAgentLog(sid, '\x1b[32m✓ $tool\x1b[0m\n');
-          if (out.trim().isNotEmpty) {
-            final preview = out.trim().split('\n').take(25).join('\n');
-            _writeAgentLog(sid, '$preview\n');
+          final callId = '${e.data['id'] ?? ''}';
+          final tool = _agentToolNames[callId] ?? '${e.data['tool'] ?? e.data['name'] ?? 'tool'}';
+          final out = _extractEventToolOutput(e.data);
+          if (!_agentClosedSessions.contains(sid)) {
+            final entry = _ensureAgentTerminal(sid);
+            final key = callId.isNotEmpty ? 'out:$callId' : 'out_anon:${DateTime.now().microsecondsSinceEpoch}';
+            if ((_agentLoggedEvents[sid] ??= <String>{}).add(key)) {
+              _logAgentToolOutput(entry, tool, out);
+            }
           }
           _scheduleRefetch(sid);
         }
         break;
       case 'session.tool.failed':
         if (sid != null) {
-          final tool = '${e.data['tool'] ?? e.data['name'] ?? 'tool'}';
-          final err = '${e.data['error'] ?? e.data['output'] ?? ''}';
-          _writeAgentLog(sid, '\x1b[31m✗ $tool failed${err.isNotEmpty ? ': $err' : ''}\x1b[0m\n');
+          final callId = '${e.data['id'] ?? ''}';
+          final tool = _agentToolNames[callId] ?? '${e.data['tool'] ?? e.data['name'] ?? 'tool'}';
+          final err = _extractEventToolError(e.data['error']);
+          final out = _extractEventToolOutput(e.data);
+          if (!_agentClosedSessions.contains(sid)) {
+            final entry = _ensureAgentTerminal(sid);
+            final key = callId.isNotEmpty ? 'err:$callId' : 'err_anon:${DateTime.now().microsecondsSinceEpoch}';
+            if ((_agentLoggedEvents[sid] ??= <String>{}).add(key)) {
+              _logAgentToolError(entry, tool, err.isNotEmpty ? err : out, output: err.isNotEmpty ? out : '');
+            }
+          }
           _scheduleRefetch(sid);
         }
         break;
       case 'session.shell.started':
         if (sid != null) {
-          _writeAgentLog(sid, '\x1b[1;32m\$ ${e.data['command'] ?? ''}\x1b[0m\n', active: true);
+          final cmd = '${e.data['command'] ?? ''}';
+          final id = '${e.data['id'] ?? ''}';
+          if (id.isNotEmpty) (_agentLoggedEvents[sid] ??= <String>{}).add('shell_in:$id');
+          _writeAgentLog(sid, '\x1b[1;32m\$ $cmd\x1b[0m\n', active: true);
           _scheduleRefetch(sid);
         }
         break;
       case 'session.shell.ended':
         if (sid != null) {
+          final id = '${e.data['id'] ?? ''}';
+          if (id.isNotEmpty) (_agentLoggedEvents[sid] ??= <String>{}).add('shell_out:$id');
           final out = '${e.data['output'] ?? ''}';
-          if (out.trim().isNotEmpty) _writeAgentLog(sid, '${out.trim()}\n');
+          if (out.trim().isNotEmpty) _writeAgentLog(sid, '${_clipTerminalText(out, maxLines: 60)}\n');
           _writeAgentLog(sid, '\x1b[90m(exit ${e.data['exitCode'] ?? 0})\x1b[0m\n');
           _scheduleRefetch(sid);
         }
@@ -1568,6 +1727,7 @@ Strict placement & safety rules:
     if (_agentTerminals.containsKey(sid)) {
       _writeAgentLog(sid, '\x1b[1;32m● Turn finished\x1b[0m\n', active: false);
     }
+    var spokeLive = false;
     if (wasRunning) {
       final match = sessions.where((s) => s.id == sid);
       final title = match.isEmpty ? 'Session' : match.first.displayTitle;
@@ -1579,12 +1739,35 @@ Strict placement & safety rules:
         notify: !appInForeground || sid != activeSessionId,
       );
       if (settings.autoPlayTts && liveText != null && liveText.trim().isNotEmpty && sid == activeSessionId) {
-        unawaited(speakText(liveText.trim()));
+        spokeLive = true;
+        unawaited(
+          speakText(liveText.trim(), allowFallback: settings.ttsEngine != 'elevenlabs').then((ok) {
+            if (!ok && services.lastTtsError != null) {
+              debugPrint('Auto-play TTS failed: ${services.lastTtsError}');
+            }
+          }),
+        );
       }
     }
     _notify();
     if (sid == activeSessionId) {
       await refreshActiveSession(silent: true);
+      if (wasRunning && !spokeLive && settings.autoPlayTts && sid == activeSessionId) {
+        final turns = turnsFor(sid);
+        for (var i = turns.length - 1; i >= 0; i--) {
+          final t = turns[i];
+          if (t is AssistantTurn && t.speakText.trim().isNotEmpty) {
+            unawaited(
+              speakText(t.speakText.trim(), allowFallback: settings.ttsEngine != 'elevenlabs').then((ok) {
+                if (!ok && services.lastTtsError != null) {
+                  debugPrint('Auto-play TTS failed: ${services.lastTtsError}');
+                }
+              }),
+            );
+            break;
+          }
+        }
+      }
     } else {
       await refreshSessions();
     }

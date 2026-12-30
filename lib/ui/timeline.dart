@@ -284,9 +284,18 @@ class _AssistantTurnView extends StatelessWidget {
           if (speakText.isNotEmpty)
             HarvMenuItem(
               icon: LucideIcons.play, label: 'Read aloud (TTS)',
-              onTap: () {
+              onTap: () async {
                 Navigator.pop(ctx);
-                c.speakText(speakText);
+                final strictEleven = c.settings.ttsEngine == 'elevenlabs';
+                final ok = await c.speakText(speakText, allowFallback: !strictEleven);
+                if (!ok && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(c.services.lastTtsError ?? 'Speech playback failed.'),
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
+                }
               },
             ),
           if (copyText.isNotEmpty)
@@ -408,12 +417,21 @@ class _AssistantTurnView extends StatelessWidget {
                 onShare: copyText.isEmpty
                     ? null
                     : () => ctrl.services.shareText(copyText, subject: 'HARVIS reply'),
-                onToggleSpeak: () {
+                onToggleSpeak: () async {
                   final toSpeak = speakText.isNotEmpty ? speakText : copyText;
                   if (speaking) {
                     ctrl.services.stopSpeaking();
                   } else if (toSpeak.isNotEmpty) {
-                    ctrl.speakText(toSpeak);
+                    final strictEleven = ctrl.settings.ttsEngine == 'elevenlabs';
+                    final ok = await ctrl.speakText(toSpeak, allowFallback: !strictEleven);
+                    if (!ok && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(ctrl.services.lastTtsError ?? 'Speech playback failed.'),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    }
                   }
                 },
                 onRegenerate: sid == null

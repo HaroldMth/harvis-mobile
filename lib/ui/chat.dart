@@ -19,7 +19,7 @@ import '../state/turn_presenter.dart';
 import 'builtin_keyboard.dart';
 import 'desktop.dart';
 import 'files.dart';
-import 'harv_icons.dart';
+import 'harvis_icons.dart';
 import 'settings.dart';
 import 'terminal.dart';
 import 'timeline.dart';
@@ -1926,7 +1926,6 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
     final pendingCount = c.settings.offlineOutbox[widget.sessionId]?.length ?? 0;
     final canSend = !_sending && (_text.text.trim().isNotEmpty || _attachments.isNotEmpty);
     final builtinKb = c.settings.useBuiltinKeyboard;
-    final agentLabel = c.currentAgent;
     final modelObj = c.currentModel;
     final modelLabel = modelObj == null
         ? 'model'

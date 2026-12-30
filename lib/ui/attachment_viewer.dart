@@ -9,7 +9,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../core/theme.dart';
 import '../protocol/attachments.dart';
 import '../protocol/companion.dart';
-import 'harv_icons.dart';
+import 'harvis_icons.dart';
 import 'indicators.dart';
 import 'widgets.dart';
 import 'chat_style.dart';

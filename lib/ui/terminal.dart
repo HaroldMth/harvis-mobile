@@ -287,6 +287,26 @@ class _TerminalPageState extends State<TerminalPage> {
     } catch (_) {}
   }
 
+  void _closeAgentTab(String sid) {
+    final c = AppScope.read(context);
+    _agentControllers.remove(sid)?.dispose();
+    for (final h in _agentHighlights.remove(sid) ?? const <TerminalHighlight>[]) {
+      h.dispose();
+    }
+    c.closeAgentTerminal(sid);
+    setState(() {
+      if (_selectedKey == 'agent:$sid') {
+        if (c.agentTerminals.isNotEmpty) {
+          _selectedKey = 'agent:${c.agentTerminals.first.sessionId}';
+        } else if (_tabs.isNotEmpty) {
+          _selectedKey = 'pty:${_tabs.last.id}';
+        } else {
+          _selectedKey = null;
+        }
+      }
+    });
+  }
+
   Future<void> _newTabSheet() async {
     final c = AppScope.read(context);
     await showAppSheet<void>(
@@ -421,8 +441,15 @@ class _TerminalPageState extends State<TerminalPage> {
     final c = AppScope.of(context);
     final colors = context.colors;
     final agentTerms = c.agentTerminals;
-    final activePty = _activePty;
-    final activeAgent = _activeAgent(c);
+    var activePty = _activePty;
+    var activeAgent = _activeAgent(c);
+    if (activePty == null && activeAgent == null) {
+      if (_tabs.isNotEmpty) {
+        activePty = _tabs.last;
+      } else if (agentTerms.isNotEmpty) {
+        activeAgent = agentTerms.first;
+      }
+    }
     final isAgentReadOnly = activeAgent != null;
     final fontSize = c.settings.terminalFontSize;
     final builtinKb = c.settings.useBuiltinKeyboard;
@@ -468,6 +495,12 @@ class _TerminalPageState extends State<TerminalPage> {
               icon: Icon(Icons.keyboard_outlined, size: 20, color: _showBuiltinKb ? colors.primary : colors.textMuted),
               onPressed: () => _setBuiltinKb(!_showBuiltinKb),
             ),
+          if (activeAgent != null)
+            IconButton(
+              tooltip: 'Close agent log',
+              icon: Icon(Icons.close_rounded, size: 20, color: colors.textMuted),
+              onPressed: () => _closeAgentTab(activeAgent!.sessionId),
+            ),
           IconButton(tooltip: 'New terminal', icon: const Icon(Icons.add_rounded), onPressed: _newTabSheet),
         ],
       ),
@@ -500,13 +533,14 @@ class _TerminalPageState extends State<TerminalPage> {
                       context,
                       icon: a.active ? Icons.bolt_rounded : Icons.smart_toy_outlined,
                       label: 'Agent: ${a.title}',
-                      selected: _selectedKey == 'agent:${a.sessionId}',
+                      selected: activeAgent?.sessionId == a.sessionId,
                       color: a.active ? colors.warning : colors.secondary,
                       readOnly: true,
                       onTap: () {
                         _setBuiltinKb(false);
                         setState(() => _selectedKey = 'agent:${a.sessionId}');
                       },
+                      onClose: () => _closeAgentTab(a.sessionId),
                     ),
                 ],
               ),
@@ -560,7 +594,7 @@ class _TerminalPageState extends State<TerminalPage> {
                         },
                         child: Container(
                           color: colors.codeBackground,
-                          child: isAgentReadOnly
+                          child: activeAgent != null
                               ? TerminalView(
                                   activeAgent.terminal,
                                   controller: _controllerForAgent(activeAgent.sessionId),
@@ -578,7 +612,7 @@ class _TerminalPageState extends State<TerminalPage> {
                                   padding: const EdgeInsets.all(10),
                                   theme: termTheme,
                                   textStyle: TerminalStyle(fontSize: fontSize, fontFamily: HarvisTheme.codeFont),
-                                  onSecondaryTapDown: (_, __) => activePty.controller.clearSelection(),
+                                  onSecondaryTapDown: (_, __) => activePty!.controller.clearSelection(),
                                 ),
                         ),
                       ),

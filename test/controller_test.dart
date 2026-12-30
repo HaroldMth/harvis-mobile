@@ -192,5 +192,49 @@ ELEVENLABS_API_KEY="sk_test_quoted" # trailing comment
       c.dispose();
       await sim.dispose();
     });
+
+    test('chunkTextForElevenLabs splits long replies cleanly without cutting inside [audio tags]', () {
+      const text = '[calm] First sentence is complete and clear. '
+          '[thoughtful] Second sentence explains the root cause with enough words to stretch past the chunk boundary when repeated. '
+          '[happy] Third sentence wraps everything up nicely.';
+      final chunks = DeviceServices.chunkTextForElevenLabs(text, maxChars: 110);
+      expect(chunks.length, greaterThan(1));
+      for (final ch in chunks) {
+        expect(ch.length, lessThanOrEqualTo(110));
+        expect('['.allMatches(ch).length, ']'.allMatches(ch).length);
+      }
+      expect(chunks.join(' '), contains('[happy] Third sentence'));
+    });
+
+    test('agent terminal captures tool input and content output and closes cleanly', () async {
+      final sim = SimulatorTransport();
+      final c = await boot(sim);
+      final s = await c.newSession(title: 'Term log test');
+      c.openAgentTerminal(s!.id);
+      expect(c.agentTerminalFor(s.id), isNotNull);
+
+      await c.sendPrompt('edit a file please');
+      await until(
+        () => c.messagesFor(s.id).any((m) => m.type == 'assistant' && m.completed != null),
+        timeout: const Duration(seconds: 6),
+      );
+
+      final entry = c.agentTerminalFor(s.id)!;
+      final buf = StringBuffer();
+      for (var i = 0; i < entry.terminal.lines.length; i++) {
+        buf.writeln(entry.terminal.lines[i].getText());
+      }
+      final rendered = buf.toString();
+      expect(rendered, contains('HARVIS Agent Output'));
+      expect(rendered, contains('▶'));
+      expect(rendered, contains('✓'));
+
+      c.closeAgentTerminal(s.id);
+      expect(c.agentTerminalFor(s.id), isNull);
+      expect(c.agentTerminals, isEmpty);
+
+      c.dispose();
+      await sim.dispose();
+    });
   });
 }

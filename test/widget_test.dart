@@ -10,6 +10,7 @@ import 'package:harvis_mobile/state/controller.dart';
 import 'package:harvis_mobile/state/profiles.dart';
 import 'package:harvis_mobile/state/settings.dart';
 import 'package:harvis_mobile/ui/builtin_keyboard.dart';
+import 'package:harvis_mobile/ui/terminal.dart';
 import 'package:harvis_mobile/ui/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -413,5 +414,35 @@ void regressionTests() {
     expect(find.textContaining('[whispers] inside code'), findsOneWidget);
     expect(find.textContaining('[calm]'), findsNothing);
     expect(find.textContaining('[soft chuckle]'), findsNothing);
+  });
+
+  testWidgets('TerminalPage closes read-only agent terminal tab cleanly', (tester) async {
+    final sim = SimulatorTransport();
+    final c = await testController(sim);
+    final sid = c.sessions.first.id;
+    c.openAgentTerminal(sid);
+
+    await tester.pumpWidget(
+      AppScope(
+        controller: c,
+        child: MaterialApp(
+          theme: HarvisTheme.build(HarvisThemeId.harvisDark),
+          home: const TerminalPage(),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('AGENT · READ-ONLY'), findsOneWidget);
+    expect(find.byTooltip('Close agent log'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Close agent log'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(c.agentTerminalFor(sid), isNull);
+    expect(find.text('AGENT · READ-ONLY'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+    await sim.dispose();
   });
 }
