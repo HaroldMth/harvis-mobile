@@ -22,7 +22,7 @@ class ConnectionProfile {
     this.fingerprint,
     this.companionUrl,
     this.companionToken,
-    this.workspace = '/home/harold/HARVIS',
+    this.workspace = '',
     this.isSandbox = false,
   });
 
@@ -46,7 +46,7 @@ class ConnectionProfile {
         fingerprint: j['fingerprint'] as String?,
         companionUrl: j['companionUrl'] as String?,
         companionToken: j['companionToken'] as String?,
-        workspace: '${j['workspace'] ?? '/home/harold/HARVIS'}',
+        workspace: '${j['workspace'] ?? ''}',
         isSandbox: j['isSandbox'] == true,
       );
 

@@ -520,7 +520,7 @@ class MarkdownBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final body = TextStyle(fontFamily: HarvisTheme.uiFont, fontSize: 14.5, height: 1.45, color: c.text);
+    final body = TextStyle(fontFamily: HarvisTheme.uiFont, fontSize: 15, height: 1.45, color: c.text);
     final sheet = MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
       p: body,
       pPadding: const EdgeInsets.only(bottom: 6),
@@ -529,11 +529,11 @@ class MarkdownBlock extends StatelessWidget {
       h3: body.copyWith(fontSize: 15.5, fontWeight: FontWeight.w700),
       em: body.copyWith(fontStyle: FontStyle.italic),
       strong: body.copyWith(fontWeight: FontWeight.w700),
-      a: body.copyWith(color: c.primary, decoration: TextDecoration.underline),
+      a: body.copyWith(color: c.secondary, decoration: TextDecoration.underline),
       blockquote: body.copyWith(color: c.textMuted, fontStyle: FontStyle.italic),
       blockquoteDecoration: BoxDecoration(color: c.surfaceRaised, borderRadius: BorderRadius.circular(8), border: Border(left: BorderSide(color: c.primary, width: 3))),
       blockquotePadding: const EdgeInsets.fromLTRB(10, 8, 8, 4),
-      code: monoStyle(context, size: 12.5, color: c.primary),
+      code: monoStyle(context, size: 12.5, color: c.secondary),
       codeblockDecoration: BoxDecoration(color: c.codeBackground, borderRadius: BorderRadius.circular(10), border: Border.all(color: c.border)),
       codeblockPadding: const EdgeInsets.all(10),
       listBullet: body,

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/theme.dart';
+import 'indicators.dart';
 import '../state/turn_presenter.dart';
 
 /// Collapsed reasoning & tool steps header shown above assistant prose.
@@ -18,7 +19,7 @@ class TurnStepsHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final hasErrors = turn.errors.isNotEmpty || turn.toolSteps.any((t) => t.isError);
+    final hasErrors = turn.errors.isNotEmpty;
     final toolCount = turn.toolSteps.length;
     final reasonCount = turn.reasoningSteps.length;
 
@@ -46,19 +47,10 @@ class TurnStepsHeader extends StatelessWidget {
                 SizedBox(
                   width: 15,
                   height: 15,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.8,
-                    color: colors.primary,
-                  ),
+                  child: HarvSpinner(color: colors.primary),
                 )
               else
-                Icon(
-                  hasErrors
-                      ? Icons.error_outline_rounded
-                      : (toolCount > 0 ? Icons.history_toggle_off_rounded : Icons.access_time_rounded),
-                  size: 16,
-                  color: hasErrors ? colors.danger : colors.textMuted,
-                ),
+                ToolIcon(turn.toolSteps.isNotEmpty ? turn.toolSteps.last.name : 'thought', color: hasErrors ? colors.danger : colors.textMuted),
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
@@ -114,7 +106,6 @@ class TurnFooterBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final stepsCount = turn.toolSteps.length + turn.reasoningSteps.length;
 
     return Padding(
       padding: const EdgeInsets.only(top: 6),
@@ -149,7 +140,7 @@ class TurnFooterBar extends StatelessWidget {
               tooltip: speaking ? 'Stop speaking' : 'Read aloud',
               onPressed: onToggleSpeak,
               icon: Icon(
-                speaking ? Icons.stop_rounded : Icons.play_arrow_outlined,
+                speaking ? Icons.stop_rounded : Icons.volume_up_outlined,
                 color: speaking ? colors.primary : colors.textMuted,
               ),
             ),
@@ -165,8 +156,7 @@ class TurnFooterBar extends StatelessWidget {
           if (onFork != null || onUndo != null)
             PopupMenuButton<String>(
               tooltip: 'More actions',
-              padding: EdgeInsets.zero,
-              icon: Icon(Icons.more_horiz_rounded, size: 18, color: colors.textMuted),
+              padding: EdgeInsets.zero, style: IconButton.styleFrom(visualDensity: VisualDensity.compact, minimumSize: const Size(34, 34)), icon: Icon(Icons.more_horiz_rounded, size: 18, color: colors.textMuted),
               onSelected: (value) {
                 if (value == 'fork') onFork?.call();
                 if (value == 'undo') onUndo?.call();
@@ -180,32 +170,6 @@ class TurnFooterBar extends StatelessWidget {
                 if (onUndo != null)
                   const PopupMenuItem(value: 'undo', child: Text('Undo from here')),
               ],
-            ),
-          if (stepsCount > 0 && onOpenSummary != null)
-            Padding(
-              padding: const EdgeInsets.only(left: 4),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: onOpenSummary,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '${turn.toolSteps.isNotEmpty ? turn.toolSteps.length : stepsCount} step${(turn.toolSteps.isNotEmpty ? turn.toolSteps.length : stepsCount) == 1 ? '' : 's'}',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                          color: colors.textMuted,
-                        ),
-                      ),
-                      const SizedBox(width: 2),
-                      Icon(Icons.chevron_right_rounded, size: 16, color: colors.textFaint),
-                    ],
-                  ),
-                ),
-              ),
             ),
         ],
       ),

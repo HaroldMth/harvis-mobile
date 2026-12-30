@@ -299,7 +299,7 @@ class TurnPresenter {
       'webfetch' => 'Fetch URL',
       _ => name,
     };
-    for (final k in const ['command', 'cmd', 'query', 'path', 'file_path', 'url', 'title', 'pattern', 'description']) {
+    for (final k in const ['command', 'cmd', 'query', 'path', 'filePath', 'file_path', 'url', 'title', 'pattern', 'description']) {
       final v = input[k];
       if (v is String && v.trim().isNotEmpty) {
         final single = v.trim().replaceAll(RegExp(r'\s+'), ' ');

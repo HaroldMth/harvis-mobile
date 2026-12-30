@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../core/theme.dart';
+import 'indicators.dart';
+import 'tool_cards.dart';
 import '../state/controller.dart';
 import '../state/turn_presenter.dart';
 import 'widgets.dart';
@@ -30,7 +32,7 @@ Future<void> showTurnSummarySheet(
     builder: (_) => DraggableScrollableSheet(
       expand: false,
       initialChildSize: 0.72,
-      minChildSize: 0.42,
+      minChildSize: 0.42c,
       maxChildSize: 0.94,
       builder: (ctx, scroll) => _TurnSummaryBody(
         turn: turn,
@@ -155,7 +157,8 @@ class _TurnSummaryBodyState extends State<_TurnSummaryBody> {
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 13.5, color: colors.textMuted),
                     ),
-                  ),
+                  ), 
+                  
                 )
               : ListView.builder(
                   controller: widget.scroll,
@@ -220,7 +223,6 @@ class _TimelineRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final tool = node.tool;
-    final iconData = tool == null ? Icons.access_time_rounded : _toolIcon(tool.name);
     final dotColor = tool == null
         ? colors.textMuted
         : tool.isError
@@ -251,12 +253,9 @@ class _TimelineRow extends StatelessWidget {
                   child: tool?.isRunning == true
                       ? Padding(
                           padding: const EdgeInsets.all(5),
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.8,
-                            color: colors.warning,
-                          ),
+                          child: HarvSpinner(color: colors.warning),
                         )
-                      : Icon(iconData, size: 13, color: dotColor),
+                      : Center(child: ToolIcon(tool?.name ?? 'thought', size: 14, color: dotColor)),
                 ),
                 if (!isLast)
                   Expanded(
@@ -274,10 +273,7 @@ class _TimelineRow extends StatelessWidget {
             child: Padding(
               padding: EdgeInsets.only(bottom: isLast ? 4 : 18),
               child: tool == null
-                  ? _ReasoningNodeBody(
-                      text: node.reasoningText ?? '',
-                      index: node.reasoningIndex ?? 1,
-                    )
+                  ? ThoughtTile(thoughts: [node.reasoningText ?? ''])
                   : _ToolNodeBody(
                       tool: tool,
                       expanded: expanded,
@@ -288,61 +284,6 @@ class _TimelineRow extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-
-  static IconData _toolIcon(String name) {
-    switch (name) {
-      case 'bash':
-        return Icons.terminal_rounded;
-      case 'edit':
-      case 'write':
-      case 'apply_patch':
-        return Icons.edit_outlined;
-      case 'read':
-      case 'grep':
-      case 'glob':
-        return Icons.search_rounded;
-      case 'webfetch':
-      case 'websearch':
-        return Icons.public_rounded;
-      case 'task':
-        return Icons.account_tree_outlined;
-      default:
-        return Icons.build_outlined;
-    }
-  }
-}
-
-class _ReasoningNodeBody extends StatelessWidget {
-  final String text;
-  final int index;
-  const _ReasoningNodeBody({required this.text, required this.index});
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Thought${index > 1 ? ' #$index' : ''}',
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            color: colors.textMuted,
-          ),
-        ),
-        const SizedBox(height: 5),
-        SelectableText(
-          text,
-          style: TextStyle(
-            fontSize: 13.5,
-            height: 1.45,
-            color: colors.text,
-          ),
-        ),
-      ],
     );
   }
 }

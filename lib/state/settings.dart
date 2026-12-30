@@ -126,7 +126,7 @@ class AppSettings extends ChangeNotifier {
       terminalFontSize: (p.getDouble(_kTerminalFont) ?? 12.5).clamp(9.0, 24.0),
       defaultAgent: p.getString(_kDefaultAgent) ?? 'build',
       defaultModelRef: p.getString(_kDefaultModel),
-      workspace: p.getString(_kWorkspace) ?? '/home/harold/HARVIS',
+      workspace: p.getString(_kWorkspace) ?? '',
       lastProfileId: p.getString(_kLastProfile) ?? '',
       drafts: drafts,
       pinnedSessions: p.getStringList(_kPinned) ?? const [],

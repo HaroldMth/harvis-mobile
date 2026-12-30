@@ -30,6 +30,7 @@ dependencies:
   webview_flutter: ^4.14.1
   audio_service: ^0.18.19
   just_audio: ^0.10.6
+  lucide_icons_flutter: ^4.0.5
 
 dev_dependencies:
   flutter_test:

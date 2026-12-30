@@ -163,7 +163,6 @@ Strict placement & safety rules:
     final dirs = <String>[];
     final m = RegExp(r'^(/home/[^/]+|/Users/[^/]+)').firstMatch(workspace);
     if (m != null) dirs.add(m.group(1)!);
-    if (!dirs.contains('/home/harold')) dirs.add('/home/harold');
     if (workspace.isNotEmpty && !dirs.contains(workspace)) dirs.add(workspace);
     return dirs;
   }
@@ -276,7 +275,7 @@ Strict placement & safety rules:
   String? bootTarget;
   bool appInForeground = true;
   ServerInfo? serverInfo;
-  String workspace = '/home/harold/HARVIS';
+  String workspace = '';
   List<ConnectionProfile> profiles = [];
   ConnectionProfile? profile;
   OpenCodeTransport? _transport;
@@ -411,6 +410,18 @@ Strict placement & safety rules:
   _PendingPair? _pendingPair;
 
   bool get isPaired => profile != null;
+
+  bool chatRequested = false;
+  void showChat(String id) {
+    chatRequested = true;
+    openSession(id);
+    _notify();
+  }
+
+  List<SessionInfo> get recentSessions {
+    int at(SessionInfo s) => s.time.updated > 0 ? s.time.updated : s.time.created;
+    return sessions.where((s) => !s.archived).toList()..sort((a, b) => at(b).compareTo(at(a)));
+  }
 
   List<SessionInfo> get visibleSessions {
     final q = sessionSearch.trim().toLowerCase();
@@ -1154,6 +1165,28 @@ Strict placement & safety rules:
       await _cacheSessions();
       _notify();
     } on TransportException catch (e) {
+      if (workspace.isNotEmpty && e.message.toLowerCase().contains('location not found')) {
+        // Recover automatically when connecting to a desktop whose home differs
+        // from a previously saved workspace path.
+        workspace = '';
+        settings.setWorkspace('');
+        await updateProfileWorkspace('');
+        try {
+          final all = await t.listSessions(directory: '');
+          sessions = all.where((s) => !s.archived).toList();
+          archivedSessions = all.where((s) => s.archived).toList();
+          if (phase == ConnectionPhase.offline) phase = ConnectionPhase.ready;
+          sessionsLoading = false;
+          await _cacheSessions();
+          _notify();
+          return;
+        } on TransportException catch (retryErr) {
+          sessionsLoading = false;
+          lastError = retryErr.message;
+          _notify();
+          return;
+        }
+      }
       sessionsLoading = false;
       if (e.isNetwork) {
         _loadCachedSessions();

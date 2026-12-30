@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData, HapticFeedback;
 
 import '../core/theme.dart';
+import 'harv_icons.dart';
 
 /// In-app keyboard modeled on the `keyboard.html` reference deck.
 ///
@@ -45,6 +46,7 @@ class _Sounds {
       // mixWithOthers: typing must not pause the user's music.
       final audioContext = AudioContextConfig(focus: AudioContextConfigFocus.mixWithOthers).build();
       for (final name in ['key', 'space', 'del', 'enter']) {
+        if (_pools.containsKey(name)) continue;
         _pools[name] = await AudioPool.create(
           source: AssetSource('sounds/$name.wav'),
           maxPlayers: 4,
@@ -54,6 +56,7 @@ class _Sounds {
       }
     } catch (e) {
       debugPrint('Keyboard sounds unavailable: $e');
+      _loading = false; // try again next time the keyboard opens
     }
   }
 
@@ -215,19 +218,44 @@ class _BuiltinKeyboardState extends State<BuiltinKeyboard> {
     c.value = before;
   }
 
-  /// Copies the selection if there is one, otherwise pastes.
-  Future<void> _clipboard() async {
+  void _notice(String message) {
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(message),
+        duration: const Duration(milliseconds: 1100),
+        behavior: SnackBarBehavior.floating,
+      ));
+  }
+
+  /// Copies the selection, or the whole message when nothing is selected.
+  Future<void> _copy() async {
     final c = widget.controller;
-    if (c != null && c.selection.isValid && !c.selection.isCollapsed) {
-      await Clipboard.setData(ClipboardData(text: c.selection.textInside(c.text)));
+    if (c == null) return;
+    final sel = _selection(c);
+    final text = sel.isCollapsed ? c.text : sel.textInside(c.text);
+    if (text.isEmpty) return _notice('Nothing to copy');
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) _notice('Copied');
+  }
+
+  /// Pastes at the cursor, replacing any selection.
+  Future<void> _paste() async {
+    try {
+      final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
       if (!mounted) return;
-      c.selection = TextSelection.collapsed(offset: c.selection.end);
-      return;
+      if (text == null || text.isEmpty) return _notice('Clipboard is empty');
+      // Terminals expect a carriage return for each new line.
+      _insert(widget.controller == null ? text.replaceAll(RegExp(r'\r?\n'), '\r') : text);
+    } catch (e) {
+      if (mounted) _notice('Could not read the clipboard');
     }
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final text = data?.text;
-    if (!mounted || text == null || text.isEmpty) return;
-    _insert(text);
+  }
+
+  void _selectAll() {
+    final c = widget.controller;
+    if (c == null) return;
+    c.selection = TextSelection(baseOffset: 0, extentOffset: c.text.length);
   }
 
   /// Cursor offset after moving one step in [dir] (controller mode only).
@@ -239,13 +267,13 @@ class _BuiltinKeyboardState extends State<BuiltinKeyboard> {
         return i >= t.length ? t.length : i + t.substring(i).characters.first.length;
       case 'up':
         final start = i == 0 ? 0 : t.lastIndexOf('\n', i - 1) + 1;
-        if (start == 0) return i;
+        if (start == 0) return 0;
         final prevEnd = start - 1;
         final prevStart = prevEnd == 0 ? 0 : t.lastIndexOf('\n', prevEnd - 1) + 1;
         return _snap(t, (prevStart + i - start).clamp(prevStart, prevEnd));
       case 'down':
         final nl = t.indexOf('\n', i);
-        if (nl < 0) return i;
+        if (nl < 0) return t.length;
         final nextStart = nl + 1;
         var nextEnd = t.indexOf('\n', nextStart);
         if (nextEnd < 0) nextEnd = t.length;
@@ -280,7 +308,7 @@ class _BuiltinKeyboardState extends State<BuiltinKeyboard> {
     if (c == null) {
       widget.onRawChar?.call('\x1b');
     } else {
-      c.selection = TextSelection.collapsed(offset: c.text.length);
+      widget.onHide?.call();
     }
   }
 
@@ -363,8 +391,14 @@ class _BuiltinKeyboardState extends State<BuiltinKeyboard> {
         _esc();
       case 'tab':
         _tab();
-      case 'clip':
-        _clipboard();
+      case 'copy':
+        _copy();
+      case 'paste':
+        _paste();
+      case 'all':
+        _selectAll();
+      case 'gap':
+        break;
       case 'undo':
         _undoLast();
       case 'space':
@@ -380,24 +414,17 @@ class _BuiltinKeyboardState extends State<BuiltinKeyboard> {
     return upper && id.length == 1 ? id.toUpperCase() : id;
   }
 
-  IconData? _icon(String id) => switch (id) {
-        'shift' => _shift == 2 ? Icons.keyboard_capslock : Icons.arrow_upward,
-        'del' => Icons.backspace_outlined,
-        'enter' => Icons.keyboard_return,
-        'emoji' => Icons.emoji_emotions_outlined,
-        'clip' => Icons.content_paste,
-        'undo' => Icons.undo,
-        'hide' => Icons.keyboard_hide_outlined,
-        'left' => Icons.chevron_left,
-        'right' => Icons.chevron_right,
-        'up' => Icons.expand_less,
-        'down' => Icons.expand_more,
+  String? _icon(String id) => switch (id) {
+        'shift' => _shift == 2 ? 'caps' : 'shift',
+        'del' || 'enter' || 'emoji' || 'copy' || 'paste' || 'all' || 'undo' || 'hide' => id,
+        'left' || 'right' || 'up' || 'down' => id,
         _ => null,
       };
 
   List<List<_Spec>> _layout() {
     final rows = <List<_Spec>>[
-      [for (final k in ['emoji', 'clip', 'undo', 'hide']) _Spec(k, look: _Look.bar)],
+      [for (final k in ['emoji', if (widget.controller != null) ...['all', 'copy'], 'paste', 'undo', 'hide'])
+          _Spec(k, look: _Look.bar)],
       [for (final k in _termKeys) _Spec(k, look: _Look.term)],
     ];
     if (_page == _Page.emoji) {
@@ -414,7 +441,11 @@ class _BuiltinKeyboardState extends State<BuiltinKeyboard> {
     final l = _page == _Page.abc ? _letters : _symbols;
     rows.add([for (final k in '1234567890'.split('')) _Spec(k, look: _Look.num)]);
     rows.add([for (final k in l[0].split('')) _Spec(k)]);
-    rows.add([for (final k in l[1].split('')) _Spec(k)]);
+    rows.add([
+      const _Spec('gap', flex: 0.5),
+      for (final k in l[1].split('')) _Spec(k),
+      const _Spec('gap', flex: 0.5),
+    ]);
     rows.add([
       const _Spec('shift', flex: 1.5, look: _Look.fn),
       for (final k in l[2].split('')) _Spec(k),
@@ -431,6 +462,7 @@ class _BuiltinKeyboardState extends State<BuiltinKeyboard> {
   }
 
   Widget _keyFor(_Spec s, HarvisColors c) {
+    if (s.id == 'gap') return const SizedBox.shrink();
     final upper = _shift != 0 && _page == _Page.abc;
     // Emoji are more than one code unit long, so count visible characters.
     final isChar = s.id.characters.length == 1;
@@ -476,7 +508,7 @@ class _BuiltinKeyboardState extends State<BuiltinKeyboard> {
 
 class _KeyCap extends StatefulWidget {
   final String label;
-  final IconData? icon;
+  final String? icon;
   final _Look look;
   final bool active;
   final String? tip;
@@ -562,12 +594,9 @@ class _KeyCapState extends State<_KeyCap> {
                   width: 48,
                   height: 52,
                   child: Center(
-                    child: ListenableBuilder(
-                      listenable: _tipNotifier,
-                      builder: (_, __) => Text(
-                        _tipText,
-                        style: TextStyle(fontSize: 26, fontWeight: FontWeight.w600, color: colors.onPrimary),
-                      ),
+                    child: Text(
+                      _tipText,
+                      style: TextStyle(fontSize: 26, fontWeight: FontWeight.w600, color: colors.onPrimary),
                     ),
                   ),
                 ),
@@ -579,8 +608,6 @@ class _KeyCapState extends State<_KeyCap> {
     );
     overlay.insert(_tip!);
   }
-
-  final ChangeNotifier _tipNotifier = ChangeNotifier();
 
   void _hideTip() {
     _tip?.remove();
@@ -614,7 +641,7 @@ class _KeyCapState extends State<_KeyCap> {
     };
 
     final face = widget.icon != null
-        ? Icon(widget.icon, size: 21, color: fg)
+        ? HarvIcon(widget.icon!, size: 21, color: fg)
         : FittedBox(
             fit: BoxFit.scaleDown,
             child: Text(
@@ -629,7 +656,16 @@ class _KeyCapState extends State<_KeyCap> {
             ),
           );
 
-    return Listener(
+    const names = {'del': 'Backspace', 'emoji': 'Emoji', 'all': 'Select all', 'hide': 'Hide keyboard'};
+    return Semantics(
+      button: true,
+      label: names[widget.icon] ?? widget.icon ?? widget.label,
+      excludeSemantics: true,
+      onTap: () {
+        _press();
+        _release();
+      },
+      child: Listener(
       behavior: HitTestBehavior.opaque,
       onPointerDown: (_) => _press(),
       onPointerUp: (_) => _release(),
@@ -665,6 +701,7 @@ class _KeyCapState extends State<_KeyCap> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

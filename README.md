@@ -1,17 +1,15 @@
-# harvis_mobile
+# HARVIS MOBILE
 
-A new Flutter project.
+This is one of the best apps I've made so far with all the features it curretly has,
+This is a temporary readme i'm making handmade
 
-## Getting Started
+What i like about this app is the features, it has a lot of features
+First security by connection to your PC with creds generated from the PC, preventing agains unknown devices
 
-This project is a starting point for a Flutter application.
+Also it changes on every wifi, you'll have to repair with credetials
+And in case you're not at home,, The agent (Harvis) Can actually set tailscale up and then let you use your pc when you're not on the sme wifi
 
-A few resources to get you started if this is your first Flutter project:
+You can run Terminal commmands depending on which shells you have installed on your OS
+Like: Bash, Zsh, fish etc...
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+You can access your desktop controls on your pc

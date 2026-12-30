@@ -5,6 +5,8 @@ import 'package:flutter/material.dart' hide FormField;
 import 'package:flutter/services.dart';
 
 import '../core/theme.dart';
+import 'indicators.dart';
+import 'tool_cards.dart';
 import '../protocol/models.dart';
 import '../state/controller.dart';
 import '../state/turn_presenter.dart';
@@ -120,8 +122,7 @@ class _UserBubble extends StatelessWidget {
             title: const Text('Undo to here'),
             subtitle: const Text('Reverts this turn and its file changes'),
             onTap: () async {
-              Navigator.pop(ctx);
-              await c.undoTo(message.id);
+              Navigator.pop(ctx); if (await confirmDialog(context, title: 'Undo to here?', message: 'This reverts the turn and its file changes.', confirm: 'Undo', destructive: true) == true) await c.undoTo(message.id);
             },
           ),
           const SizedBox(height: 8),
@@ -181,21 +182,18 @@ class _UserBubble extends StatelessWidget {
           if (text.isNotEmpty || (images.isEmpty && others.isEmpty))
             Align(
               alignment: Alignment.centerRight,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.84),
-                child: Container(
+              child: FractionallySizedBox( widthFactor: 0.86, child: Align( alignment: Alignment.centerRight, child: Container(
                   padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),
                   decoration: BoxDecoration(
                     color: c.userBubble,
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(color: c.userBubbleBorder),
                   ),
-                  child: SelectableText(
-                    message.text,
+                  child: Text( message.text,
                     style: TextStyle(fontSize: 15, color: c.text, height: 1.42),
                   ),
                 ),
-              ),
+              ),),
             ),
         ],
       ),
@@ -357,14 +355,16 @@ class _AssistantTurnView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (turn.hasTrace)
-            TurnStepsHeader(
-              turn: turn,
-              onOpenSummary: () => showTurnSummarySheet(
-                context,
-                turn,
-                onJumpDiff: onJumpDiff,
-              ),
+          if (turn.reasoningSteps.isNotEmpty)
+            ThoughtTile(
+              thoughts: turn.reasoningSteps,
+              running: turn.running && turn.toolSteps.isEmpty && turn.textBlocks.isEmpty,
+            ),
+          if (turn.toolSteps.isNotEmpty)
+            ToolCardList(
+              steps: turn.toolSteps,
+              onDetails: () => showTurnSummarySheet(context, turn, onJumpDiff: onJumpDiff),
+              onRetry: sid == null || turn.running ? null : (s) => ctrl.sendPrompt('Retry the step that failed: ${s.summary}', sessionId: sid),
             ),
           if (turn.textBlocks.isEmpty && turn.running && !turn.hasTrace)
             const Padding(
@@ -392,7 +392,7 @@ class _AssistantTurnView extends StatelessWidget {
                 },
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(14),
-                  child: PinchableImage(dataUrl: pair.$2, label: pair.$1),
+                  child: ConstrainedBox(constraints: const BoxConstraints(maxHeight: 280), child: PinchableImage(dataUrl: pair.$2, label: pair.$1)),
                 ),
               ),
             ),
@@ -409,7 +409,7 @@ class _AssistantTurnView extends StatelessWidget {
               ),
               child: Text(err, style: monoStyle(context, size: 12, color: c.danger, height: 1.4)),
             ),
-          if (turn.running && (turn.textBlocks.isNotEmpty || turn.hasTrace))
+          if (turn.running && !turn.toolSteps.any((t) => t.isRunning) && (turn.textBlocks.isNotEmpty || turn.toolSteps.isNotEmpty))
             const Padding(
               padding: EdgeInsets.only(top: 6),
               child: _StreamingTail(),
@@ -515,9 +515,7 @@ class _StreamingTail extends StatelessWidget {
       child: SizedBox(
         width: 14,
         height: 14,
-        child: CircularProgressIndicator(
-          strokeWidth: 2,
-          color: c.primary.withValues(alpha: 0.75),
+        child: HarvSpinner(color: c.primary.withValues(alpha: 0.75),
         ),
       ),
     );
@@ -655,9 +653,7 @@ class _ShellMessageState extends State<_ShellMessage> {
           if (out.trim().isNotEmpty) ...[
             ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 200),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(10),
-                child: _wrap
+              child: SingleChildScrollView( reverse: true, padding: const EdgeInsets.all(10), child: _wrap
                     ? SelectableText(shown, style: monoStyle(context, size: 11.5, color: colors.textMuted, height: 1.4))
                     : SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
@@ -754,8 +750,11 @@ class _PermissionCardState extends State<PermissionCard> {
   Future<void> _reply(String decision, {String? message}) async {
     if (_busy) return;
     setState(() => _busy = true);
-    await AppScope.read(context).replyPermission(widget.request, decision, message: message);
-    if (mounted) setState(() => _busy = false);
+    try {
+      await AppScope.read(context).replyPermission(widget.request, decision, message: message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _details() async {
@@ -888,7 +887,7 @@ class _PermissionCardState extends State<PermissionCard> {
                           ),
                           child: const Text('Reject', style: TextStyle(fontSize: 12.5)),
                         ),
-                        FilledButton.tonal(
+                        FilledButton(
                           onPressed: _busy || expired ? null : () => _reply('once'),
                           style: FilledButton.styleFrom(
                             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -896,11 +895,11 @@ class _PermissionCardState extends State<PermissionCard> {
                           ),
                           child: const Text('Allow once', style: TextStyle(fontSize: 12.5)),
                         ),
-                        FilledButton(
+                        OutlinedButton(
                           onPressed: _busy || expired ? null : () => _reply('always'),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: col,
-                            foregroundColor: colors.onPrimary,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: col,
+                            side: BorderSide(color: col),
                             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                             minimumSize: const Size(0, 36),
                           ),
@@ -913,22 +912,7 @@ class _PermissionCardState extends State<PermissionCard> {
                 if (expired)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'This request timed out.',
-                            style: TextStyle(fontSize: 11.5, color: colors.textMuted),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () {
-                            setState(() => _deadline = DateTime.now().add(const Duration(seconds: 60)).millisecondsSinceEpoch);
-                          },
-                          child: const Text('Extend'),
-                        ),
-                      ],
-                    ),
+                    child: Text('This request timed out.', style: TextStyle(fontSize: 11.5, color: colors.textMuted)),
                   ),
               ],
             ),
@@ -1004,13 +988,21 @@ class _FormCardState extends State<FormCard> {
         if (val.isNotEmpty || f.required) answer[f.key] = val;
       }
     }
-    await AppScope.read(context).replyForm(widget.form.id, answer);
+    try {
+      await AppScope.read(context).replyForm(widget.form.id, answer);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _cancel() async {
     if (_busy) return;
     setState(() => _busy = true);
-    await AppScope.read(context).cancelForm(widget.form.id, message: 'Cancelled from mobile');
+    try {
+      await AppScope.read(context).cancelForm(widget.form.id, message: 'Cancelled from mobile');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
@@ -1033,7 +1025,7 @@ class _FormCardState extends State<FormCard> {
             children: [
               Expanded(
                 child: Text(
-                  form.title.isEmpty ? 'Question ${visibleFields.length > 1 ? '1 of ${visibleFields.length}' : 'from agent'}' : form.title,
+                  form.title.isEmpty ? 'Question${visibleFields.length > 1 ? 's' : ''} from agent' : form.title,
                   style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: colors.textMuted),
                 ),
               ),
@@ -1063,7 +1055,7 @@ class _FormCardState extends State<FormCard> {
                   padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
                 ),
                 child: _busy
-                    ? SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: colors.onPrimary))
+                    ? SizedBox(width: 14, height: 14, child: HarvSpinner(color: colors.onPrimary))
                     : const Text('Send answer'),
               ),
             ],
@@ -1110,7 +1102,7 @@ class _FormCardState extends State<FormCard> {
             const SizedBox(height: 8),
             TextField(
               controller: customCtrl,
-              onChanged: (_) => setState(() => _answers[f.key] = null),
+              onChanged: (_) => setState(() { if (!f.isMulti) _answers[f.key] = null; }),
               minLines: 1,
               maxLines: 3,
               decoration: InputDecoration(
@@ -1131,7 +1123,7 @@ class _FormCardState extends State<FormCard> {
       borderRadius: BorderRadius.circular(10),
       onTap: () {
         setState(() {
-          _custom[f.key]?.clear();
+          if (!f.isMulti) _custom[f.key]?.clear();
           if (f.isMulti) {
             final list = List<String>.from(_answers[f.key] as List? ?? const []);
             if (selected) {

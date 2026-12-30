@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../core/theme.dart';
+import 'indicators.dart';
 import '../protocol/models.dart';
 import '../services/audio.dart';
 import '../state/controller.dart';
@@ -17,6 +18,7 @@ import '../state/turn_presenter.dart';
 import 'builtin_keyboard.dart';
 import 'desktop.dart';
 import 'files.dart';
+import 'harv_icons.dart';
 import 'settings.dart';
 import 'terminal.dart';
 import 'timeline.dart';
@@ -120,6 +122,12 @@ class _ChatShellState extends State<ChatShell> {
     final c = _ctrl;
     if (c == null || !mounted) return;
     bool dirty = false;
+    if (c.chatRequested) {
+      c.chatRequested = false;
+      _tab = 0;
+      _showHome = false;
+      dirty = true;
+    }
     if (c.requestedTab != null) {
       final t = c.requestedTab!;
       c.consumeTabRequest();
@@ -278,12 +286,12 @@ class _CapsuleDock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    const items = <({IconData icon, IconData selectedIcon, String label})>[
-      (icon: Icons.chat_bubble_outline_rounded, selectedIcon: Icons.chat_bubble_rounded, label: 'Chat'),
-      (icon: Icons.folder_outlined, selectedIcon: Icons.folder_rounded, label: 'Files'),
-      (icon: Icons.terminal_outlined, selectedIcon: Icons.terminal_rounded, label: 'Terminal'),
-      (icon: Icons.desktop_windows_outlined, selectedIcon: Icons.desktop_windows_rounded, label: 'Desktop'),
-      (icon: Icons.tune_outlined, selectedIcon: Icons.tune_rounded, label: 'Settings'),
+    const items = <({String icon, String label})>[
+      (icon: 'chat', label: 'Chat'),
+      (icon: 'folder', label: 'Files'),
+      (icon: 'terminal', label: 'Terminal'),
+      (icon: 'desktop', label: 'Desktop'),
+      (icon: 'sliders', label: 'Settings'),
     ];
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
@@ -298,10 +306,9 @@ class _CapsuleDock extends StatelessWidget {
             Expanded(
               child: _DockItem(
                 icon: items[i].icon,
-                selectedIcon: items[i].selectedIcon,
                 label: items[i].label,
                 selected: selectedIndex == i,
-                badgeCount: i == 4 ? unreadNotifications : 0,
+                badgeCount: i == 0 ? unreadNotifications : 0,
                 onTap: () => onSelected(i),
               ),
             ),
@@ -312,8 +319,7 @@ class _CapsuleDock extends StatelessWidget {
 }
 
 class _DockItem extends StatelessWidget {
-  final IconData icon;
-  final IconData selectedIcon;
+  final String icon;
   final String label;
   final bool selected;
   final int badgeCount;
@@ -321,7 +327,7 @@ class _DockItem extends StatelessWidget {
 
   const _DockItem({
     required this.icon,
-    required this.selectedIcon,
+    
     required this.label,
     required this.selected,
     required this.badgeCount,
@@ -332,7 +338,7 @@ class _DockItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final fg = selected ? colors.text : colors.textMuted;
-    Widget iconWidget = Icon(selected ? selectedIcon : icon, size: 20, color: fg);
+    Widget iconWidget = HarvIcon(icon, size: 20, color: fg);
     if (badgeCount > 0) {
       iconWidget = Badge(
         label: Text(badgeCount > 9 ? '9+' : '$badgeCount'),
@@ -374,6 +380,8 @@ class _DockItem extends StatelessWidget {
 
 /// Sessions list: search, new session, active/archived sessions with
 /// rename/pin/archive/delete actions, workspace switcher.
+final TextEditingController _searchText = TextEditingController();
+
 class SessionsSidebar extends StatelessWidget {
   const SessionsSidebar({super.key});
   @override
@@ -395,7 +403,7 @@ class SessionsSidebar extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('HARVIS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, letterSpacing: 1.2, color: colors.text)),
-                    Text(c.isSandbox ? 'Sandbox simulator' : (c.serverInfo?.hostname ?? c.profile?.name ?? 'OpenCode'), maxLines: 1, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 10.5, color: c.isSandbox ? colors.secondary : colors.textMuted)),
+                    Text(c.isSandbox ? 'Sandbox simulator' : (c.serverInfo?.hostname ?? c.profile?.name ?? 'HARVIS'), maxLines: 1, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 10.5, color: c.isSandbox ? colors.secondary : colors.textMuted)),
                   ],
                 ),
               ),
@@ -436,15 +444,14 @@ class SessionsSidebar extends StatelessWidget {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
-          child: TextField(
-            style: const TextStyle(fontSize: 13),
+          child: TextField( controller: _searchText, style: const TextStyle(fontSize: 13),
             decoration: InputDecoration(
               hintText: 'Search sessions…',
               prefixIcon: const Icon(Icons.search_rounded, size: 18),
               isDense: true,
               contentPadding: const EdgeInsets.symmetric(vertical: 8),
               suffixIcon: c.sessionSearch.isNotEmpty
-                  ? IconButton(icon: const Icon(Icons.close_rounded, size: 16), onPressed: () => c.refreshSessions(search: ''))
+                  ? IconButton(icon: const Icon(Icons.close_rounded, size: 16), onPressed: () { _searchText.clear(); c.refreshSessions(search: ''); })
                   : null,
             ),
             onChanged: (v) => c.refreshSessions(search: v),
@@ -488,12 +495,12 @@ class SessionsSidebar extends StatelessWidget {
           ),
         Expanded(
           child: c.sessionsLoading && list.isEmpty
-              ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+              ? const Center(child: HarvSpinner())
               : list.isEmpty
                   ? EmptyState(
                       icon: Icons.chat_bubble_outline_rounded,
                       title: c.sessions.isEmpty ? 'No sessions yet' : 'No matches',
-                      subtitle: c.sessions.isEmpty ? 'Start a new session to talk to the OpenCode agent on your desktop.' : 'Try a different search.',
+                      subtitle: c.sessions.isEmpty ? 'Start a new session to talk to HARVIS on your desktop.' : 'Try a different search.',
                       action: c.phase == ConnectionPhase.ready ? FilledButton.icon(onPressed: () => showNewSessionSheet(context), icon: const Icon(Icons.add_rounded), label: const Text('New session')) : null,
                     )
                   : RefreshIndicator(
@@ -501,7 +508,25 @@ class SessionsSidebar extends StatelessWidget {
                       child: ListView.builder(
                         padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
                         itemCount: list.length,
-                        itemBuilder: (ctx, i) => _SessionRow(session: list[i]),
+                        itemBuilder: (ctx, i) => Dismissible(
+                          key: ValueKey(list[i].id),
+                          background: Container(alignment: Alignment.centerLeft, padding: const EdgeInsets.only(left: 16), child: Icon(Icons.push_pin_rounded, color: colors.warning)),
+                          secondaryBackground: Container(alignment: Alignment.centerRight, padding: const EdgeInsets.only(right: 16), child: Icon(Icons.archive_outlined, color: colors.secondary)),
+                          confirmDismiss: (d) async {
+                            if (d == DismissDirection.startToEnd) {
+                              c.togglePin(list[i].id);
+                            } else {
+                              final id = list[i].id;
+                              c.archiveSession(id, archived: true);
+                              ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                                content: const Text('Session archived'),
+                                action: SnackBarAction(label: 'Undo', onPressed: () => c.archiveSession(id, archived: false)),
+                              ));
+                            }
+                            return false;
+                          },
+                          child: _SessionRow(session: list[i]),
+                        ),
                       ),
                     ),
         ),
@@ -547,9 +572,7 @@ class _SessionRow extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(10),
           onTap: () {
-            c.openSession(session.id);
-            final scope = _ShellScope.maybeOf(context);
-            scope?.openChat(session.id);
+            final scope = _ShellScope.maybeOf(context); if (scope == null) { c.openSession(session.id); } else { scope.openChat(session.id); }
             if (scope != null && Scaffold.of(context).hasDrawer) Navigator.of(context).pop();
           },
           onLongPress: () => showSessionActionSheet(context, session),
@@ -562,7 +585,7 @@ class _SessionRow extends StatelessWidget {
                   height: 28,
                   decoration: BoxDecoration(color: active ? colors.primary.withValues(alpha: 0.22) : colors.surfaceRaised, borderRadius: BorderRadius.circular(8)),
                   child: running
-                      ? Padding(padding: const EdgeInsets.all(7), child: CircularProgressIndicator(strokeWidth: 2, color: colors.primary))
+                      ? Padding(padding: const EdgeInsets.all(7), child: HarvSpinner(color: colors.primary))
                       : Icon((session.agent ?? 'build') == 'plan' ? Icons.checklist_rounded : Icons.bolt_rounded, size: 15, color: active ? colors.primary : colors.textMuted),
                 ),
                 const SizedBox(width: 9),
@@ -718,8 +741,7 @@ class _ChatPaneState extends State<ChatPane> {
         ? (turns.last as AssistantTurn).fullText.length + (turns.last as AssistantTurn).toolSteps.length * 16
         : 0;
 
-    if (sid != _lastSession) {
-      _lastSession = sid;
+    if (sid != _lastSession) { _showJumpDown = false; _lastSession = sid;
       _lastCount = turns.length;
       _lastStreamChars = tailLen;
       _userScrolledUp = false;
@@ -736,7 +758,7 @@ class _ChatPaneState extends State<ChatPane> {
     final narrow = MediaQuery.sizeOf(context).width < 900;
     final scope = _ShellScope.maybeOf(context);
     final usage = c.contextUsage;
-    final frac = usage != null && usage.limit > 0 ? (usage.used / usage.limit).clamp(0.0, 1.0) : 0.04;
+    final frac = usage != null && usage.limit > 0 ? (usage.used / usage.limit).clamp(0.0, 1.0) : 0.0;
     final ctxText = usage != null && usage.hasData
         ? '${(usage.used / 1000).toStringAsFixed(0)}k / ${(usage.limit / 1000).toStringAsFixed(0)}k'
         : '';
@@ -749,7 +771,7 @@ class _ChatPaneState extends State<ChatPane> {
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
             child: Row(
               children: [
-                if (widget.onGoHome != null) ...[
+                if (widget.onGoHome != null && !narrow) ...[
                   _TopCircleButton(
                     tooltip: 'Home',
                     icon: Icons.chevron_left_rounded,
@@ -829,13 +851,17 @@ class _ChatPaneState extends State<ChatPane> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (sid != null)
+                      if (sid != null && usage != null && usage.hasData)
                         IconButton(
-                          tooltip: 'Agent Terminal',
+                          tooltip: 'Context $ctxText',
+                          onPressed: () => _showContextSheet(context, c, usage),
+                          icon: SizedBox.square(dimension: 18, child: CircularProgressIndicator(value: frac.toDouble(), strokeWidth: 3, backgroundColor: colors.border, color: frac > 0.85 ? colors.danger : (frac > 0.65 ? colors.warning : colors.secondary))),
+                        ),
+                      if (sid != null) IconButton( tooltip: 'Agent Terminal',
                           visualDensity: VisualDensity.compact,
                           constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
                           padding: EdgeInsets.zero,
-                          icon: Icon(Icons.terminal_rounded, size: 19, color: colors.text),
+                          icon: HarvIcon('terminal', size: 19, color: colors.text),
                           onPressed: () => c.openAgentTerminal(sid),
                         ),
                       ListenableBuilder(
@@ -858,11 +884,10 @@ class _ChatPaneState extends State<ChatPane> {
                         },
                       ),
                       IconButton(
-                        tooltip: 'Session actions',
-                        visualDensity: VisualDensity.compact,
+                        tooltip: sid == null ? 'Notifications' : 'Session actions', visualDensity: VisualDensity.compact,
                         constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
                         padding: EdgeInsets.zero,
-                        icon: Icon(Icons.more_vert_rounded, size: 19, color: colors.text),
+                        icon: HarvIcon('more', size: 19, color: colors.text),
                         onPressed: sid == null ? () => showNotificationsSheet(context) : () => showSessionOptions(context),
                       ),
                     ],
@@ -871,14 +896,7 @@ class _ChatPaneState extends State<ChatPane> {
               ],
             ),
           ),
-          SizedBox(
-            height: 1.5,
-            child: LinearProgressIndicator(
-              value: frac,
-              backgroundColor: colors.border,
-              color: colors.primary,
-            ),
-          ),
+          
           if (c.phase == ConnectionPhase.offline) _OfflineBanner(controller: c),
           if (c.lastError != null && c.phase == ConnectionPhase.ready)
             Container(
@@ -907,6 +925,8 @@ class _ChatPaneState extends State<ChatPane> {
                         onRefresh: c.refreshActiveSession,
                         child: NotificationListener<ScrollNotification>(
                           onNotification: (n) {
+                            // Ignore sideways scrolls inside code blocks and tables.
+                            if (n.depth != 0) return false;
                             final dist = n.metrics.maxScrollExtent - n.metrics.pixels;
                             final shouldShow = dist > 90;
                             if (shouldShow != _showJumpDown && mounted) {
@@ -927,7 +947,7 @@ class _ChatPaneState extends State<ChatPane> {
                                 if (c.messagesLoading(sid)) {
                                   return const Padding(
                                     padding: EdgeInsets.all(30),
-                                    child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                                    child: Center(child: HarvSpinner()),
                                   );
                                 }
                                 return EmptyState(
@@ -982,7 +1002,7 @@ class _ChatPaneState extends State<ChatPane> {
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
                 child: ActionChip(
                   avatar: Icon(Icons.difference_outlined, size: 15, color: colors.primary),
-                  label: Text('${c.sessionDiffs.length} file${c.sessionDiffs.length == 1 ? '' : 's'} changed', style: monoStyle(context, size: 11.5, color: colors.text)),
+                  label: Text('${c.sessionDiffs.length} file${c.sessionDiffs.length == 1 ? '' : 's'} changed  +${c.sessionDiffs.fold<int>(0, (n, d) => n + d.additions)} -${c.sessionDiffs.fold<int>(0, (n, d) => n + d.deletions)}', style: monoStyle(context, size: 11.5, color: colors.text)),
                   onPressed: () => showSessionDiffSheet(context),
                 ),
               ),
@@ -997,9 +1017,7 @@ class _ChatPaneState extends State<ChatPane> {
       ),
     );
 
-    return Stack(
-      children: [
-        Offstage(offstage: showHome, child: chatView),
+    return ClipRect(child: Stack( children: [ chatView,
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 240),
           switchInCurve: Curves.easeOutCubic,
@@ -1018,10 +1036,7 @@ class _ChatPaneState extends State<ChatPane> {
                   },
                   onOpenQuickPrompt: () => showQuickPromptSheet(context),
                 )
-              : const SizedBox.shrink(key: ValueKey('home_hidden')),
-        ),
-      ],
-    );
+              : const SizedBox.shrink(key: ValueKey('home_hidden')), ), ], ));
   }
 
   Widget _dot(Color col) => Container(width: 7, height: 7, decoration: BoxDecoration(color: col, shape: BoxShape.circle));
@@ -1108,7 +1123,7 @@ class _HomePaneState extends State<_HomePane> with SingleTickerProviderStateMixi
     final narrow = MediaQuery.sizeOf(context).width < 900;
     final ready = c.phase == ConnectionPhase.ready;
     final statusColor = ready ? colors.success : colors.warning;
-    final sessions = c.visibleSessions;
+    final sessions = c.recentSessions;
 
     Widget reveal(int index, Widget child) => _Reveal(delayMs: 60 * index, child: child);
 
@@ -1223,9 +1238,9 @@ class _HomePaneState extends State<_HomePane> with SingleTickerProviderStateMixi
                           ),
                         ),
                       )),
-                  reveal(1, Row(
+                  reveal(8, Row(
                     children: [
-                      Expanded(child: _StatTile(label: 'Sessions', value: sessions.length, icon: Icons.forum_outlined, color: colors.primary)),
+                      Expanded(child: _StatTile(label: 'Sessions', value: c.sessions.length, icon: Icons.forum_outlined, color: colors.primary)),
                       const SizedBox(width: 8),
                       Expanded(
                         child: _StatTile(
@@ -1249,7 +1264,6 @@ class _HomePaneState extends State<_HomePane> with SingleTickerProviderStateMixi
                     ],
                   )),
                   const SizedBox(height: 12),
-                  const SizedBox(height: 12),
                   reveal(9, const SectionTitle('Workspace')),
                   reveal(9, Panel(
                     radius: 16,
@@ -1269,31 +1283,6 @@ class _HomePaneState extends State<_HomePane> with SingleTickerProviderStateMixi
                         ),
                       ],
                     ),
-                  )),
-                  const SizedBox(height: 10),
-                  reveal(10, Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      Pill(
-                        label: '${c.mcpConnectedCount}/${c.mcpServers.length} MCP',
-                        icon: Icons.hub_outlined,
-                        color: colors.success,
-                        onTap: () => scope?.selectTab(3),
-                      ),
-                      Pill(
-                        label: '${c.models.length} models',
-                        icon: Icons.memory_rounded,
-                        color: colors.primary,
-                        onTap: () => showModelSheet(context),
-                      ),
-                      Pill(
-                        label: '${c.agents.length} agents',
-                        icon: Icons.smart_toy_outlined,
-                        color: colors.secondary,
-                        onTap: () => showAgentSheet(context),
-                      ),
-                    ],
                   )),
                 ],
               ),
@@ -1485,7 +1474,7 @@ class _PendingStrip extends StatelessWidget {
     final showInbox = c.inbox.isNotEmpty;
     if (perms.isEmpty && forms.isEmpty && !showInbox && resolved.isEmpty) return const SizedBox.shrink();
     return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.48),
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.32),
       child: Container(
         width: double.infinity,
         decoration: BoxDecoration(color: colors.background, border: Border(top: BorderSide(color: colors.border))),
@@ -1524,7 +1513,7 @@ class _PendingStrip extends StatelessWidget {
                     ],
                   ),
                 ),
-              for (final f in forms) Padding(padding: const EdgeInsets.only(bottom: 2), child: FormCard(form: f)),
+              for (final f in forms) Padding(padding: const EdgeInsets.only(bottom: 2), child: FormCard(key: ValueKey(f.id), form: f)),
               for (final p in perms) Padding(padding: const EdgeInsets.only(bottom: 2), child: PermissionCard(key: ValueKey(p.id), request: p)),
               for (final r in resolved.take(2))
                 Padding(
@@ -1740,10 +1729,7 @@ class _ComposerState extends State<_Composer> {
       _text.clear();
       try {
         await c.sendCommand(name, args);
-      } catch (e) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Send failed: $e'), behavior: SnackBarBehavior.floating));
-      }
-    } else {
+      } catch (e) { if (mounted) { _text.text = raw; ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Send failed: $e'), behavior: SnackBarBehavior.floating)); } } } else {
       var body = raw;
       var delivery = _delivery;
       if (body.startsWith('/btw ')) {
@@ -1757,10 +1743,7 @@ class _ComposerState extends State<_Composer> {
         _mentions = [];
       });
       try {
-        await c.sendPrompt(body, files: files, sessionId: widget.sessionId, deliveryOverride: delivery);
-      } catch (e) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Send failed: $e'), behavior: SnackBarBehavior.floating));
-      }
+        await c.sendPrompt(body, files: files, sessionId: widget.sessionId, deliveryOverride: delivery); } catch (e) { if (mounted) { _text.text = raw; setState(() => _attachments = files); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Send failed: $e'), behavior: SnackBarBehavior.floating)); } }
     }
     if (mounted) setState(() => _sending = false);
   }
@@ -1781,6 +1764,7 @@ class _ComposerState extends State<_Composer> {
         return;
       }
       final mime = _guessMime(file.name);
+      if (!mounted) return;
       setState(() => _attachments.add(PromptFile(uri: 'data:$mime;base64,${base64Encode(bytes)}', name: file.name, mime: mime)));
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not pick image: $e'), behavior: SnackBarBehavior.floating));
@@ -2100,8 +2084,7 @@ class _ComposerState extends State<_Composer> {
                           Icon(Icons.fiber_manual_record, color: colors.danger, size: 14),
                           const SizedBox(width: 6),
                           Text('Recording ${_recSeconds ~/ 60}:${(_recSeconds % 60).toString().padLeft(2, '0')}', style: monoStyle(context, size: 11.5, color: colors.textMuted)),
-                          const Spacer(),
-                          TextButton(onPressed: _cancelRecord, child: const Text('Cancel', style: TextStyle(fontSize: 12))),
+                          const SizedBox(width: 8), Expanded(child: SizedBox(height: 20, child: ClipRect(child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [for (final v in _levels) Container(width: 2, height: 3 + 17 * v.clamp(0.0, 1.0).toDouble(), margin: const EdgeInsets.only(left: 1), color: colors.secondary)])))), TextButton(onPressed: _cancelRecord, child: const Text('Cancel', style: TextStyle(fontSize: 12))),
                         ],
                       ),
                     ),
@@ -2147,9 +2130,9 @@ class _ComposerState extends State<_Composer> {
                               tooltip: 'Attach & commands',
                               onPressed: _recording ? null : _attachMenu,
                               visualDensity: VisualDensity.compact,
-                              icon: Icon(Icons.add_rounded, size: 22, color: colors.textMuted),
+                              icon: HarvIcon('plus', size: 22, color: colors.textMuted),
                             ),
-                            _selChip(context, agentLabel, () => showAgentSheet(context)),
+                            ConstrainedBox(constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.2), child: _selChip(context, agentLabel, () => showAgentSheet(context))),
                             const SizedBox(width: 6),
                             Expanded(
                               child: Align(
@@ -2172,20 +2155,15 @@ class _ComposerState extends State<_Composer> {
                             GestureDetector(
                               onLongPress: _toggleRecord,
                               child: IconButton(
-                                tooltip: _listening ? 'Stop dictation' : (_recording ? 'Stop recording' : 'Voice dictation (hold for audio note)'),
+                                
                                 onPressed: _recording ? _toggleRecord : _toggleLiveStt,
                                 visualDensity: VisualDensity.compact,
-                                icon: Icon(
-                                  (_listening || _recording) ? Icons.stop_circle_rounded : Icons.mic_none_rounded,
-                                  size: 21,
-                                  color: (_listening || _recording) ? colors.danger : colors.textMuted,
-                                ),
+                                icon: HarvIcon((_listening || _recording) ? 'stop' : 'mic', size: 21, color: (_listening || _recording) ? colors.danger : colors.textMuted),
                               ),
                             ),
                             const SizedBox(width: 4),
-                            if (running)
-                              IconButton.filled(
-                                tooltip: 'Stop turn',
+                            if (running && canSend) IconButton(tooltip: 'Send', onPressed: _send, icon: HarvIcon('send', size: 22, color: colors.text)),
+                            if (running) IconButton.filled( tooltip: 'Stop turn',
                                 onPressed: () => c.interruptActive(),
                                 style: IconButton.styleFrom(
                                   backgroundColor: colors.primary,
@@ -2194,7 +2172,7 @@ class _ComposerState extends State<_Composer> {
                                   maximumSize: const Size(38, 38),
                                   padding: EdgeInsets.zero,
                                 ),
-                                icon: const Icon(Icons.stop_rounded, size: 20),
+                                icon: HarvIcon('stop', size: 20, color: colors.onPrimary),
                               )
                             else
                               IconButton.filled(
@@ -2207,7 +2185,7 @@ class _ComposerState extends State<_Composer> {
                                   maximumSize: const Size(38, 38),
                                   padding: EdgeInsets.zero,
                                 ),
-                                icon: Icon(_sending ? Icons.hourglass_top_rounded : Icons.arrow_upward_rounded, size: 20),
+                                icon: HarvIcon(_sending ? 'wait' : 'send', size: 20, color: canSend ? colors.onPrimary : colors.textFaint),
                               ),
                           ],
                         ),
@@ -2346,7 +2324,7 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
   final TextEditingController _titleCtrl = TextEditingController();
   final TextEditingController _promptCtrl = TextEditingController();
   late String _agent;
-  bool _sendFirst = false;
+  bool _sendFirst = true;
 
   @override
   void initState() {
@@ -2399,7 +2377,7 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
               final agent = _agent;
               Navigator.pop(context);
               final s = await c.newSession(title: title.isEmpty ? null : title, agent: agent);
-              if (s != null && prompt.isNotEmpty && (_sendFirst || title.isEmpty)) {
+              if (s != null && prompt.isNotEmpty && _sendFirst) {
                 await c.sendPrompt(prompt, sessionId: s.id, agent: agent);
               }
             },
@@ -2481,8 +2459,8 @@ Future<void> showSessionOptions(BuildContext context) async {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SheetHeader(s.displayTitle, subtitle: '${s.agent ?? 'build'} · ${s.model?.ref ?? 'default'} · ${s.id}'),
-          _opt(ctx, Icons.memory_rounded, 'Model & variant', s.model?.ref ?? 'default', () => showModelSheet(context)),
-          _opt(ctx, Icons.smart_toy_outlined, 'Agent', s.agent ?? 'build', () => showAgentSheet(context)),
+          _opt(ctx, Icons.memory_rounded, 'Model & variant', s.model?.ref ?? 'default', () { Navigator.pop(ctx); showModelSheet(context); }),
+          _opt(ctx, Icons.smart_toy_outlined, 'Agent', s.agent ?? 'build', () { Navigator.pop(ctx); showAgentSheet(context); }),
           _opt(ctx, Icons.compress_rounded, 'Compact context', 'Summarize history to free context', () async {
             Navigator.pop(ctx);
             await c.compactActive();
@@ -2531,7 +2509,7 @@ Future<void> showSessionOptions(BuildContext context) async {
       ),
     ),
   );
-  if (colors.brightness == Brightness.dark) {}
+  
 }
 
 Widget _opt(BuildContext ctx, IconData icon, String title, String? subtitle, VoidCallback? onTap) {
@@ -2650,12 +2628,20 @@ Future<void> showArchivedSheet(BuildContext context) async {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       TextButton(onPressed: () { Navigator.pop(ctx); c.archiveSession(s.id, archived: false); }, child: const Text('Restore')),
-                      IconButton(onPressed: () { Navigator.pop(ctx); c.deleteSession(s.id); }, icon: const Icon(Icons.delete_outline_rounded)),
+                      IconButton(
+                        tooltip: 'Delete',
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          final ok = await confirmDialog(context, title: 'Delete session?', message: 'This removes "${s.displayTitle}" and cannot be undone.', confirm: 'Delete', destructive: true);
+                          if (ok == true) await c.deleteSession(s.id);
+                        },
+                      ),
                     ],
                   ),
                   onTap: () {
                     Navigator.pop(ctx);
-                    c.openSession(s.id);
+                    c.showChat(s.id);
                   },
                 ),
             ],
@@ -2932,7 +2918,7 @@ Future<void> showNotificationsSheet(BuildContext context) async {
                   subtitle: Text('${n.body}\n${formatRelative(n.time.millisecondsSinceEpoch)}', style: TextStyle(fontSize: 12, color: colors.textMuted, height: 1.3)),
                   onTap: n.sessionId == null ? null : () {
                     Navigator.pop(ctx);
-                    c.openSession(n.sessionId!);
+                    c.showChat(n.sessionId!);
                   },
                 ),
             ],
@@ -2944,18 +2930,12 @@ Future<void> showNotificationsSheet(BuildContext context) async {
 }
 
 Future<void> showSessionDiffSheet(BuildContext context) async {
+  var side = false;
   final c = AppScope.read(context);
   final colors = context.colors;
   await showAppSheet<void>(
     context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setS) {
-        var side = false;
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SheetHeader('Session changes', subtitle: '${c.sessionDiffs.length} file${c.sessionDiffs.length == 1 ? '' : 's'} · worktree diff', trailing: IconButton(tooltip: 'Side-by-side', icon: const Icon(Icons.compare_arrows_rounded), onPressed: () => setS(() => side = !side))),
+    builder: (ctx) => StatefulBuilder( builder: (ctx, setS) { return Column( mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [ SheetHeader('Session changes', subtitle: '${c.sessionDiffs.length} file${c.sessionDiffs.length == 1 ? '' : 's'} · worktree diff', trailing: IconButton(tooltip: 'Side-by-side', icon: const Icon(Icons.compare_arrows_rounded), onPressed: () => setS(() => side = !side))),
             if (c.sessionDiffs.isEmpty) Padding(padding: const EdgeInsets.all(24), child: Text('No file changes recorded in this session.', textAlign: TextAlign.center, style: TextStyle(color: colors.textMuted))),
             Flexible(
               child: ListView(
@@ -3032,7 +3012,7 @@ Future<void> showWorktreesSheet(BuildContext context) async {
   c.refreshWorktrees();
   await showAppSheet<void>(
     context,
-    builder: (_) => _WorktreesSheet(controller: c),
+    builder: (_) => ListenableBuilder(listenable: c, builder: (_, __) => _WorktreesSheet(controller: c)),
   );
 }
 
@@ -3244,7 +3224,7 @@ class _PlanViewerSheetState extends State<_PlanViewerSheet> {
                         Navigator.pop(context);
                         if (sessionId == null) {
                           c.notifyUser('Revise plan', 'Open a session, then send: Revise $path: $msg');
-                        } else if (c.phase == ConnectionPhase.ready) {
+                        } else {
                           await c.sendPrompt('Revise the plan in $path: $msg', sessionId: sessionId);
                         }
                       },
@@ -3260,7 +3240,7 @@ class _PlanViewerSheetState extends State<_PlanViewerSheet> {
                         Navigator.pop(context);
                         if (sessionId == null) {
                           c.notifyUser('Approve plan', 'Open a session, then send: Approve $path');
-                        } else if (c.phase == ConnectionPhase.ready) {
+                        } else {
                           await c.sendPrompt('Approve the plan in $path. Proceed with implementation.', sessionId: sessionId);
                         }
                       },
