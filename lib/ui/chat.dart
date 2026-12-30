@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -23,6 +24,10 @@ import 'settings.dart';
 import 'terminal.dart';
 import 'timeline.dart';
 import 'widgets.dart';
+import 'chat_style.dart';
+import 'rich_cards.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'menu.dart';
 
 class _ShellScope extends InheritedWidget {
   final VoidCallback openSessions;
@@ -173,14 +178,14 @@ class _ChatShellState extends State<ChatShell> {
     final hideNav = sysKb || _builtinKeyboardOpen;
 
     final pages = <Widget>[
-      ChatPane(
+      ChatStyle(child: ChatPane(
         showHome: _showHome,
         onGoHome: () => setState(() {
           _showHome = true;
           _builtinKeyboardOpen = false;
         }),
         onEnterChat: () => setState(() => _showHome = false),
-      ),
+      )),
       const FilesPage(),
       const TerminalPage(),
       const DesktopPage(),
@@ -227,15 +232,16 @@ class _ChatShellState extends State<ChatShell> {
       selectTab: _setTab,
       child: Scaffold(
         key: _scaffoldKey,
-        backgroundColor: colors.background,
-        drawer: wide ? null : const Drawer(width: 310, child: SafeArea(child: SessionsSidebar())),
+        // The status bar and dock strips follow the chat's colour on that tab.
+        backgroundColor: _tab == 0 ? ChatStyle.colorsOf(context).background : colors.background,
+        drawer: wide ? null : const Drawer(width: 270, child: SafeArea(child: SessionsSidebar())),
         body: SafeArea(
           bottom: false,
           child: Row(
             children: [
               if (wide && _tab == 0)
                 Container(
-                  width: 310,
+                  width: 270,
                   decoration: BoxDecoration(
                     color: colors.surface,
                     border: Border(right: BorderSide(color: colors.border)),
@@ -254,7 +260,7 @@ class _ChatShellState extends State<ChatShell> {
               : SafeArea(
                   top: false,
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
                     child: ListenableBuilder(
                       listenable: c,
                       builder: (_, __) => _CapsuleDock(
@@ -293,26 +299,25 @@ class _CapsuleDock extends StatelessWidget {
       (icon: 'desktop', label: 'Desktop'),
       (icon: 'sliders', label: 'Settings'),
     ];
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: colors.border),
-      ),
-      child: Row(
-        children: [
-          for (var i = 0; i < items.length; i++)
-            Expanded(
-              child: _DockItem(
-                icon: items[i].icon,
-                label: items[i].label,
-                selected: selectedIndex == i,
-                badgeCount: i == 0 ? unreadNotifications : 0,
-                onTap: () => onSelected(i),
-              ),
-            ),
-        ],
+    return Center(
+      heightFactor: 1,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: Container(
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(color: colors.border),
+            boxShadow: const [BoxShadow(color: Color(0x55000000), blurRadius: 24, offset: Offset(0, 6))],
+          ),
+          child: Row(children: [
+            for (var i = 0; i < items.length; i++) ...[
+              if (i > 0) const SizedBox(width: 2),
+              Expanded(child: _DockItem(icon: items[i].icon, label: items[i].label, selected: selectedIndex == i, badgeCount: i == 0 ? unreadNotifications : 0, onTap: () => onSelected(i))),
+            ],
+          ]),
+        ),
       ),
     );
   }
@@ -325,52 +330,42 @@ class _DockItem extends StatelessWidget {
   final int badgeCount;
   final VoidCallback onTap;
 
-  const _DockItem({
-    required this.icon,
-    
-    required this.label,
-    required this.selected,
-    required this.badgeCount,
-    required this.onTap,
-  });
+  const _DockItem({required this.icon, required this.label, required this.selected, required this.badgeCount, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
     final fg = selected ? colors.text : colors.textMuted;
-    Widget iconWidget = HarvIcon(icon, size: 20, color: fg);
+    // Pops once each time the tab becomes selected.
+    Widget glyph = TweenAnimationBuilder<double>(
+      key: ValueKey(selected),
+      tween: Tween(begin: selected ? 0 : 1, end: 1),
+      duration: const Duration(milliseconds: 700),
+      builder: (_, t, child) => Transform.scale(scale: 1 + 0.25 * math.sin(math.pi * t) * (1 - t), child: child),
+      child: HarvIcon(icon, size: 20, color: selected ? colors.secondary : colors.textMuted),
+    );
     if (badgeCount > 0) {
-      iconWidget = Badge(
-        label: Text(badgeCount > 9 ? '9+' : '$badgeCount'),
-        child: iconWidget,
-      );
+      glyph = Badge(backgroundColor: const Color(0xFFF0555A), textColor: Colors.white, label: Text(badgeCount > 9 ? '9+' : '$badgeCount'), child: glyph);
     }
-    return Material(
-      color: selected ? colors.surfaceRaised : Colors.transparent,
-      borderRadius: BorderRadius.circular(22),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(22),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              iconWidget,
-              const SizedBox(height: 2),
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: fg,
-                  ),
-                ),
-              ),
-            ],
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        decoration: BoxDecoration(color: selected ? colors.surfaceHigh : colors.surfaceHigh.withValues(alpha: 0), borderRadius: BorderRadius.circular(20)),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 50),
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, mainAxisSize: MainAxisSize.min, children: [
+                glyph,
+                const SizedBox(height: 2),
+                FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1, style: TextStyle(fontSize: 11, fontWeight: selected ? FontWeight.w600 : FontWeight.w400, color: fg))),
+              ]),
+            ),
           ),
         ),
       ),
@@ -389,110 +384,55 @@ class SessionsSidebar extends StatelessWidget {
     final c = AppScope.of(context);
     final colors = context.colors;
     final list = c.visibleSessions;
-    return Column(
+    void closeDrawer() {
+      if (Scaffold.maybeOf(context)?.isDrawerOpen ?? false) Navigator.of(context).pop();
+    }
+
+    final scope = _ShellScope.maybeOf(context);
+    final host = c.isSandbox ? 'Sandbox simulator' : (c.serverInfo?.hostname ?? c.profile?.name ?? 'HARVIS');
+    Widget heading(String text) => Padding(padding: const EdgeInsets.fromLTRB(10, 12, 10, 4), child: Text(text, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: colors.text)));
+    return ColoredBox(
+      color: colors.brightness == Brightness.dark ? const Color(0xFF1F1F1F) : const Color(0xFFF1EFEB),
+      child: Padding(
+      padding: const EdgeInsets.all(8),
+      child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 8, 4),
-          child: Row(
-            children: [
-              const HarvMark(size: 26),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('HARVIS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, letterSpacing: 1.2, color: colors.text)),
-                    Text(c.isSandbox ? 'Sandbox simulator' : (c.serverInfo?.hostname ?? c.profile?.name ?? 'HARVIS'), maxLines: 1, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 10.5, color: c.isSandbox ? colors.secondary : colors.textMuted)),
-                  ],
-                ),
-              ),
-              IconButton(
-                tooltip: 'Desktop control',
-                icon: Icon(Icons.desktop_windows_outlined, size: 20, color: colors.textMuted),
-                onPressed: () => showDesktopControlSheet(context),
-              ),
-            ],
+        HarvMenuItem(label: 'HARVIS', onTap: closeDrawer),
+        HarvMenuItem(icon: LucideIcons.squarePen, label: 'New', onTap: c.phase == ConnectionPhase.ready ? () => showNewSessionSheet(context) : null),
+        TextField(
+          controller: _searchText,
+          style: const TextStyle(fontSize: 14),
+          decoration: InputDecoration(
+            hintText: 'Search',
+            filled: false,
+            isDense: true,
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            prefixIcon: Icon(LucideIcons.search, size: 18, color: colors.text),
+            prefixIconConstraints: const BoxConstraints(minWidth: 40),
+            suffixIcon: c.sessionSearch.isEmpty ? null : IconButton(tooltip: 'Clear search', icon: const Icon(LucideIcons.x, size: 16), onPressed: () { _searchText.clear(); c.refreshSessions(search: ''); }),
           ),
+          onChanged: (v) => c.refreshSessions(search: v),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
-          child: Row(
-            children: [
-              OutlinedButton.icon(
-                onPressed: () {
-                  final scope = _ShellScope.maybeOf(context);
-                  if (Scaffold.maybeOf(context)?.hasDrawer ?? false) Navigator.of(context).pop();
-                  scope?.goHome();
-                },
-                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 38), padding: const EdgeInsets.symmetric(horizontal: 10)),
-                icon: const Icon(Icons.home_outlined, size: 17),
-                label: const Text('Home', style: TextStyle(fontSize: 13)),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: c.phase == ConnectionPhase.ready ? () => showNewSessionSheet(context) : null,
-                  style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(38), padding: const EdgeInsets.symmetric(horizontal: 10)),
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('New', style: TextStyle(fontSize: 13)),
-                ),
-              ),
-              IconButton(tooltip: 'Refresh', icon: Icon(Icons.refresh_rounded, size: 20, color: colors.textMuted), onPressed: c.sessionsLoading ? null : c.refreshSessions),
-            ],
+        HarvMenuItem(icon: LucideIcons.house, label: 'Home', onTap: () { closeDrawer(); scope?.goHome(); }),
+        HarvMenuItem(icon: LucideIcons.monitor, label: 'Desktop control', onTap: () => showDesktopControlSheet(context)),
+        HarvMenuItem(icon: LucideIcons.folderOpen, label: c.workspace, onTap: () => showChangeWorkspaceSheet(context), trailing: Icon(LucideIcons.arrowLeftRight, size: 14, color: colors.textMuted)),
+        if (c.profiles.length > 1) ...[
+          heading('Computers'),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 92),
+            child: ListView(shrinkWrap: true, padding: EdgeInsets.zero, children: [
+              for (final p in c.profiles)
+                HarvMenuItem(icon: p.isSandbox ? LucideIcons.flaskConical : LucideIcons.laptop, label: p.name, selected: p.id == c.profile?.id, onTap: () { if (p.id != c.profile?.id) c.switchProfile(p.id); }),
+            ]),
           ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
-          child: TextField( controller: _searchText, style: const TextStyle(fontSize: 13),
-            decoration: InputDecoration(
-              hintText: 'Search sessions…',
-              prefixIcon: const Icon(Icons.search_rounded, size: 18),
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(vertical: 8),
-              suffixIcon: c.sessionSearch.isNotEmpty
-                  ? IconButton(icon: const Icon(Icons.close_rounded, size: 16), onPressed: () { _searchText.clear(); c.refreshSessions(search: ''); })
-                  : null,
-            ),
-            onChanged: (v) => c.refreshSessions(search: v),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 2, 8, 4),
-          child: Row(
-            children: [
-              Icon(Icons.folder_open_rounded, size: 13, color: colors.textFaint),
-              const SizedBox(width: 5),
-              Expanded(child: Text(c.workspace, maxLines: 1, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 11, color: colors.textMuted))),
-              InkWell(
-                borderRadius: BorderRadius.circular(6),
-                onTap: () => showChangeWorkspaceSheet(context),
-                child: Padding(padding: const EdgeInsets.all(3), child: Icon(Icons.swap_horiz_rounded, size: 16, color: colors.primary)),
-              ),
-            ],
-          ),
-        ),
-        if (c.profiles.length > 1)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 2, 10, 6),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (final p in c.profiles)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Pill(
-                        label: '${p.name}${p.id == c.profile?.id ? ' · active' : ''}',
-                        color: p.id == c.profile?.id ? colors.primary : colors.textMuted,
-                        icon: p.isSandbox ? Icons.science_outlined : Icons.computer_rounded,
-                        onTap: p.id == c.profile?.id ? null : () => c.switchProfile(p.id),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
+        ],
+        Row(children: [
+          Expanded(child: heading('Sessions')),
+          IconButton(tooltip: 'Refresh', icon: Icon(LucideIcons.rotateCw, size: 16, color: colors.textMuted), onPressed: c.sessionsLoading ? null : c.refreshSessions),
+        ]),
         Expanded(
           child: c.sessionsLoading && list.isEmpty
               ? const Center(child: HarvSpinner())
@@ -530,24 +470,15 @@ class SessionsSidebar extends StatelessWidget {
                       ),
                     ),
         ),
-        if (c.archivedSessions.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
-            child: Panel(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              onTap: () => showArchivedSheet(context),
-              child: Row(
-                children: [
-                  Icon(Icons.archive_outlined, size: 16, color: colors.textMuted),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text('Archived (${c.archivedSessions.length})', style: TextStyle(fontSize: 13, color: colors.textMuted, fontWeight: FontWeight.w600))),
-                  Icon(Icons.chevron_right_rounded, size: 18, color: colors.textMuted),
-                ],
-              ),
-            ),
-          ),
+        if (c.archivedSessions.isNotEmpty) HarvMenuItem(icon: LucideIcons.archive, label: 'Archived (${c.archivedSessions.length})', onTap: () => showArchivedSheet(context)),
+        HarvMenuItem(
+          leading: CircleAvatar(radius: 11, backgroundColor: colors.secondary, child: Text(host.isEmpty ? 'H' : host[0].toUpperCase(), style: TextStyle(fontSize: 11, color: colors.background))),
+          label: host,
+          onTap: () { closeDrawer(); scope?.selectTab(4); },
+          trailing: Icon(LucideIcons.settings, size: 16, color: colors.textMuted),
+        ),
       ],
-    );
+    )));
   }
 }
 
@@ -563,61 +494,30 @@ class _SessionRow extends StatelessWidget {
     final running = c.isRunning(session.id);
     final perms = c.pendingPermissionCountFor(session.id);
     final forms = c.pendingFormCountFor(session.id);
-    final title = session.displayTitle;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
-      child: Material(
-        color: active ? colors.primarySoft : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: () {
-            final scope = _ShellScope.maybeOf(context); if (scope == null) { c.openSession(session.id); } else { scope.openChat(session.id); }
-            if (scope != null && Scaffold.of(context).hasDrawer) Navigator.of(context).pop();
-          },
-          onLongPress: () => showSessionActionSheet(context, session),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
-            child: Row(
-              children: [
-                Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(color: active ? colors.primary.withValues(alpha: 0.22) : colors.surfaceRaised, borderRadius: BorderRadius.circular(8)),
-                  child: running
-                      ? Padding(padding: const EdgeInsets.all(7), child: HarvSpinner(color: colors.primary))
-                      : Icon((session.agent ?? 'build') == 'plan' ? Icons.checklist_rounded : Icons.bolt_rounded, size: 15, color: active ? colors.primary : colors.textMuted),
-                ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: active ? FontWeight.w700 : FontWeight.w600, color: colors.text)),
-                      const SizedBox(height: 2),
-                      Row(
-                        children: [
-                          if (pinned) Padding(padding: const EdgeInsets.only(right: 4), child: Icon(Icons.push_pin_rounded, size: 11, color: colors.warning)),
-                          Flexible(child: Text(formatRelative(session.time.updated > 0 ? session.time.updated : session.time.created), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: colors.textFaint))),
-                          if (perms > 0) Padding(padding: const EdgeInsets.only(left: 6), child: Pill(label: '$perms approval${perms == 1 ? '' : 's'}', color: colors.warning)),
-                          if (forms > 0) Padding(padding: const EdgeInsets.only(left: 4), child: Pill(label: 'question', color: colors.secondary)),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  iconSize: 18,
-                  tooltip: 'Session actions',
-                  icon: Icon(Icons.more_vert_rounded, color: colors.textMuted),
-                  onPressed: () => showSessionActionSheet(context, session),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+    final plan = (session.agent ?? 'build') == 'plan';
+    return HarvMenuItem(
+      selected: active,
+      label: session.displayTitle,
+      below: Wrap(spacing: 4, runSpacing: 2, crossAxisAlignment: WrapCrossAlignment.center, children: [
+        if (pinned) Icon(LucideIcons.pin, size: 11, color: colors.warning),
+        Text(formatRelative(session.time.updated > 0 ? session.time.updated : session.time.created), style: TextStyle(fontSize: 12, color: colors.textMuted)),
+        if (perms > 0) Pill(label: '$perms approval${perms == 1 ? '' : 's'}', color: colors.warning),
+        if (forms > 0) Pill(label: 'question', color: colors.secondary),
+      ]),
+      leading: running
+          ? SizedBox.square(dimension: 16, child: HarvSpinner(color: colors.text))
+          : Icon(plan ? LucideIcons.clipboardList : LucideIcons.hammer, size: 16, color: colors.textMuted, semanticLabel: plan ? 'Plan' : 'Build'),
+      onTap: () {
+        final scope = _ShellScope.maybeOf(context);
+        if (scope == null) {
+          c.openSession(session.id);
+        } else {
+          scope.openChat(session.id);
+        }
+        if (scope != null && Scaffold.of(context).hasDrawer) Navigator.of(context).pop();
+      },
+      onLongPress: () => showSessionActionSheet(context, session),
+      trailing: IconButton(tooltip: 'Session actions', visualDensity: VisualDensity.compact, icon: Icon(LucideIcons.ellipsis, size: 16, color: colors.textMuted), onPressed: () => showSessionActionSheet(context, session)),
     );
   }
 }
@@ -974,9 +874,8 @@ class _ChatPaneState extends State<ChatPane> {
                     child: Padding(
                       padding: const EdgeInsets.only(bottom: 12),
                       child: Material(
-                        color: colors.surfaceRaised,
-                        shape: CircleBorder(side: BorderSide(color: colors.borderStrong)),
-                        elevation: 2,
+                        color: context.colors.surfaceRaised,
+                        shape: const CircleBorder(),
                         child: InkWell(
                           customBorder: const CircleBorder(),
                           onTap: () {
@@ -984,9 +883,9 @@ class _ChatPaneState extends State<ChatPane> {
                             _maybeScroll(true);
                           },
                           child: SizedBox(
-                            width: 40,
-                            height: 40,
-                            child: Icon(Icons.arrow_downward_rounded, size: 20, color: colors.text),
+                            width: 44,
+                            height: 44,
+                            child: Icon(LucideIcons.arrowDown, size: 18, color: context.colors.text),
                           ),
                         ),
                       ),
@@ -1000,10 +899,12 @@ class _ChatPaneState extends State<ChatPane> {
               alignment: Alignment.centerLeft,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-                child: ActionChip(
-                  avatar: Icon(Icons.difference_outlined, size: 15, color: colors.primary),
-                  label: Text('${c.sessionDiffs.length} file${c.sessionDiffs.length == 1 ? '' : 's'} changed  +${c.sessionDiffs.fold<int>(0, (n, d) => n + d.additions)} -${c.sessionDiffs.fold<int>(0, (n, d) => n + d.deletions)}', style: monoStyle(context, size: 11.5, color: colors.text)),
-                  onPressed: () => showSessionDiffSheet(context),
+                child: ChangesPill(
+                  files: c.sessionDiffs.length,
+                  added: c.sessionDiffs.fold<int>(0, (n, d) => n + d.additions),
+                  removed: c.sessionDiffs.fold<int>(0, (n, d) => n + d.deletions),
+                  label: 'in session',
+                  onTap: () => showSessionDiffSheet(context),
                 ),
               ),
             ),
@@ -1520,7 +1421,7 @@ class _PendingStrip extends StatelessWidget {
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Row(
                     children: [
-                      Icon(Icons.check_circle_outline_rounded, size: 14, color: colors.success),
+                      Icon(LucideIcons.check, size: 15, color: colors.success),
                       const SizedBox(width: 6),
                       Expanded(child: Text(r, style: TextStyle(fontSize: 12, color: colors.textMuted))),
                     ],
@@ -1564,7 +1465,19 @@ class _Composer extends StatefulWidget {
   State<_Composer> createState() => _ComposerState();
 }
 
-class _ComposerState extends State<_Composer> {
+class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  // Rebuild when the keyboard opens or closes.
+  @override
+  void didChangeMetrics() {
+    if (mounted) setState(() {});
+  }
+
   final TextEditingController _text = TextEditingController();
   final FocusNode _focus = FocusNode();
   final RecorderService _recorder = RecorderService();
@@ -1651,6 +1564,7 @@ class _ComposerState extends State<_Composer> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _shell?.keyboardDismiss.removeListener(_onKbDismiss);
     final shellRef = _shell;
     WidgetsBinding.instance.addPostFrameCallback((_) => shellRef?.setBuiltinKeyboardOpen(false));
@@ -1911,79 +1825,95 @@ class _ComposerState extends State<_Composer> {
     }
   }
 
-  void _attachMenu() async {
+  final GlobalKey _plusKey = GlobalKey();
+  int _plusPops = 0;
+
+  Future<void> _attachMenu() async {
     final colors = context.colors;
-    await showAppSheet<void>(
-      context,
-      builder: (ctx) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const SheetHeader('Attach & tools', subtitle: 'Images, files, clipboard, slash commands, voice notes'),
-          ListTile(leading: Icon(Icons.photo_camera_outlined, color: colors.primary), title: const Text('Take photo'), onTap: () { Navigator.pop(ctx); _pickImage(ImageSource.camera); }),
-          ListTile(leading: Icon(Icons.photo_library_outlined, color: colors.primary), title: const Text('Choose from gallery'), onTap: () { Navigator.pop(ctx); _pickImage(ImageSource.gallery); }),
-          ListTile(leading: Icon(Icons.attach_file_rounded, color: colors.primary), title: const Text('Pick files'), onTap: () { Navigator.pop(ctx); _pickFile(); }),
-          ListTile(
-            leading: Icon(Icons.content_paste_rounded, color: colors.primary),
-            title: const Text('Paste clipboard'),
-            onTap: () async {
-              Navigator.pop(ctx);
-              final clip = await Clipboard.getData(Clipboard.kTextPlain);
-              final t = clip?.text ?? '';
-              if (t.isNotEmpty) {
-                setDraftText('${_text.text}$t');
-              }
-            },
+    setState(() => _plusPops++);
+    final box = _plusKey.currentContext!.findRenderObject() as RenderBox;
+    final top = box.localToGlobal(Offset.zero).dy;
+    final screen = MediaQuery.sizeOf(context).height;
+    Widget item(BuildContext ctx, IconData icon, String label, VoidCallback run) => InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () {
+            Navigator.pop(ctx);
+            run();
+          },
+          child: SizedBox(
+            height: 44,
+            child: Row(children: [
+              const SizedBox(width: 10),
+              Icon(icon, size: 18, color: colors.text),
+              const SizedBox(width: 12),
+              Expanded(child: Text(label, style: TextStyle(fontSize: 15, color: colors.text))),
+            ]),
           ),
-          ListTile(leading: Icon(Icons.mic_rounded, color: colors.primary), title: const Text('Record voice note (audio file)'), onTap: () { Navigator.pop(ctx); _toggleRecord(); }),
-          ListTile(leading: Icon(Icons.terminal_rounded, color: colors.primary), title: const Text('Slash commands (/)'), onTap: () { Navigator.pop(ctx); _showSlashSheet(); }),
-          ListTile(leading: Icon(Icons.alternate_email_rounded, color: colors.primary), title: const Text('Insert @file mention'), onTap: () { Navigator.pop(ctx); setDraftText('${_text.text}@'); _onTextChanged(); }),
-          const SizedBox(height: 8),
-        ],
+        );
+    await showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Close menu',
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 160),
+      transitionBuilder: (_, a, __, child) => FadeTransition(
+        opacity: a,
+        child: ScaleTransition(alignment: Alignment.bottomLeft, scale: Tween(begin: 0.95, end: 1.0).animate(CurvedAnimation(parent: a, curve: Curves.easeOut)), child: child),
       ),
+      pageBuilder: (ctx, _, __) => Stack(children: [
+        Positioned(
+          left: 12,
+          bottom: screen - top + 6,
+          width: 240,
+          child: Material(
+            color: colors.surface,
+            elevation: 12,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: colors.border)),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: top - 60),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(6),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  item(ctx, LucideIcons.upload, 'Upload files', _pickFile),
+                  item(ctx, LucideIcons.image, 'Choose from gallery', () => _pickImage(ImageSource.gallery)),
+                  item(ctx, LucideIcons.camera, 'Take photo', () => _pickImage(ImageSource.camera)),
+                  item(ctx, LucideIcons.audioLines, 'Record voice note', _toggleRecord),
+                  item(ctx, LucideIcons.clipboardPaste, 'Paste clipboard', () async {
+                    final t = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+                    if (t.isNotEmpty && mounted) setDraftText('${_text.text}$t');
+                  }),
+                  Divider(height: 9, color: colors.border),
+                  item(ctx, LucideIcons.squareSlash, 'Slash commands', _showSlashSheet),
+                  item(ctx, LucideIcons.atSign, 'Mention a file', () {
+                    setDraftText('${_text.text}@');
+                    _onTextChanged();
+                  }),
+                ]),
+              ),
+            ),
+          ),
+        ),
+      ]),
     );
   }
 
   Future<void> _showSlashSheet() async {
     final c = AppScope.read(context);
-    final colors = context.colors;
-    await showAppSheet<void>(
-      context,
-      builder: (ctx) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const SheetHeader('/ Commands', subtitle: 'Server commands and mobile helpers'),
-          Flexible(
-            child: ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-              children: [
-                _cmdTile(ctx, colors, '/btw', 'Add a side note while the agent is running (steers the turn)', () => _text.text = '/btw '),
-                if (c.commands.isEmpty) Padding(padding: const EdgeInsets.all(12), child: Text('No server commands available.', style: TextStyle(color: colors.textMuted, fontSize: 13))),
-                for (final cmd in c.commands) _cmdTile(ctx, colors, '/${cmd.name}', cmd.description, () => _text.text = '/${cmd.name} '),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _cmdTile(BuildContext ctx, HarvisColors colors, String name, String desc, VoidCallback onPick) {
-    return ListTile(
-      dense: true,
-      leading: Icon(Icons.chevron_right_rounded, color: colors.primary),
-      title: Text(name, style: monoStyle(ctx, size: 13, color: colors.text, weight: FontWeight.w700)),
-      subtitle: desc.isEmpty ? null : Text(desc, style: TextStyle(fontSize: 12, color: colors.textMuted)),
-      onTap: () {
-        Navigator.pop(ctx);
-        onPick();
-        final text = _text.text;
-        _text.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
-        _focus.requestFocus();
-        _onTextChanged();
-      },
-    );
+    final box = _plusKey.currentContext!.findRenderObject() as RenderBox;
+    final bottom = MediaQuery.sizeOf(context).height - box.localToGlobal(Offset.zero).dy + 6;
+    Widget cmd(BuildContext ctx, String name, String desc) => HarvMenuItem(
+          label: name,
+          note: desc.isEmpty ? null : desc,
+          onTap: () {
+            Navigator.pop(ctx);
+            setDraftText('$name ');
+          },
+        );
+    await showHarvMenu(context, left: 12, bottom: bottom, width: 300, origin: Alignment.bottomLeft, builder: (ctx) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          cmd(ctx, '/btw', 'Add a side note while the agent is running'),
+          if (c.commands.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('No server commands available.')),
+          for (final x in c.commands) cmd(ctx, '/${x.name}', x.description),
+        ]));
   }
 
   @override
@@ -2021,7 +1951,7 @@ class _ComposerState extends State<_Composer> {
                     Container(
                       margin: const EdgeInsets.only(bottom: 6),
                       constraints: const BoxConstraints(maxHeight: 170),
-                      decoration: BoxDecoration(color: colors.surface, borderRadius: BorderRadius.circular(16), border: Border.all(color: colors.borderStrong)),
+                      decoration: BoxDecoration(color: colors.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: colors.border)),
                       child: _searchingMentions && _mentions.isEmpty
                           ? const Padding(padding: EdgeInsets.all(10), child: LinearProgressIndicator(minHeight: 2))
                           : ListView.builder(
@@ -2036,7 +1966,7 @@ class _ComposerState extends State<_Composer> {
                                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                     child: Row(
                                       children: [
-                                        Icon(e.isDir ? Icons.folder_outlined : Icons.description_outlined, size: 15, color: colors.primary),
+                                        Icon(e.isDir ? LucideIcons.folder : LucideIcons.fileText, size: 15, color: colors.textMuted),
                                         const SizedBox(width: 8),
                                         Expanded(child: Text(e.path, maxLines: 1, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 12))),
                                       ],
@@ -2046,24 +1976,12 @@ class _ComposerState extends State<_Composer> {
                               },
                             ),
                     ),
-                  if (_attachments.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            for (var i = 0; i < _attachments.length; i++) _attachmentChip(context, _attachments[i], i),
-                          ],
-                        ),
-                      ),
-                    ),
                   if (_listening)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 6, left: 6, right: 6),
                       child: Row(
                         children: [
-                          Icon(Icons.graphic_eq_rounded, color: colors.primary, size: 16),
+                          Icon(LucideIcons.audioLines, color: colors.textMuted, size: 16),
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
@@ -2081,117 +1999,118 @@ class _ComposerState extends State<_Composer> {
                       padding: const EdgeInsets.only(bottom: 6),
                       child: Row(
                         children: [
-                          Icon(Icons.fiber_manual_record, color: colors.danger, size: 14),
+                          Icon(LucideIcons.circleDot, color: colors.danger, size: 14),
                           const SizedBox(width: 6),
                           Text('Recording ${_recSeconds ~/ 60}:${(_recSeconds % 60).toString().padLeft(2, '0')}', style: monoStyle(context, size: 11.5, color: colors.textMuted)),
                           const SizedBox(width: 8), Expanded(child: SizedBox(height: 20, child: ClipRect(child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [for (final v in _levels) Container(width: 2, height: 3 + 17 * v.clamp(0.0, 1.0).toDouble(), margin: const EdgeInsets.only(left: 1), color: colors.secondary)])))), TextButton(onPressed: _cancelRecord, child: const Text('Cancel', style: TextStyle(fontSize: 12))),
                         ],
                       ),
                     ),
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    decoration: BoxDecoration(
-                      color: colors.surface,
-                      borderRadius: BorderRadius.circular(26),
-                      border: Border.all(
-                        color: (_focused || _showBuiltinKb) ? colors.primary : colors.borderStrong,
-                        width: (_focused || _showBuiltinKb) ? 1.4 : 1.0,
-                      ),
+                  if (status != null && status != 'delivered')
+                    Padding(
+                      padding: const EdgeInsets.only(left: 6, bottom: 4),
+                      child: Text(status == 'queued' ? 'Queued ($pendingCount)' : status, style: TextStyle(fontSize: 12, color: status == 'failed' ? colors.danger : colors.warning)),
                     ),
-                    padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        TextField(
-                          controller: _text,
-                          focusNode: _focus,
-                          readOnly: _recording || builtinKb,
-                          showCursor: true,
-                          minLines: 1,
-                          maxLines: 5,
-                          onTap: builtinKb ? () => _setBuiltinKb(true) : null,
-                          textCapitalization: TextCapitalization.sentences,
-                          decoration: InputDecoration(
-                            hintText: offline ? 'Offline: prompt will be queued…' : (running ? 'Steer or queue a follow-up…' : 'Ask HARVIS'),
-                            filled: false,
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            isDense: true,
-                            contentPadding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+                  Container(
+                    decoration: BoxDecoration(color: colors.surface, borderRadius: BorderRadius.circular(18), border: Border.all(color: colors.border)),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      if (_attachments.isNotEmpty)
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.fromLTRB(6, 8, 6, 2),
+                          child: Row(children: [for (var i = 0; i < _attachments.length; i++) _attachmentChip(context, _attachments[i], i)]),
+                        ),
+                      Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                        IconButton(
+                          key: _plusKey,
+                          tooltip: 'Attach & commands',
+                          onPressed: _recording ? null : _attachMenu,
+                          icon: _pop('plus$_plusPops', HarvIcon('plus', size: 20, color: colors.text)),
+                        ),
+                        Expanded(
+                          child: TextField(
+                            controller: _text,
+                            focusNode: _focus,
+                            readOnly: _recording || builtinKb,
+                            showCursor: true,
+                            minLines: 1,
+                            maxLines: 5,
+                            onTap: builtinKb ? () => _setBuiltinKb(true) : null,
+                            textCapitalization: TextCapitalization.sentences,
+                            style: const TextStyle(fontSize: 15),
+                            decoration: InputDecoration(
+                              hintText: offline ? 'Offline, will queue…' : 'Write a message…',
+                              filled: false,
+                              isDense: true,
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              contentPadding: const EdgeInsets.symmetric(vertical: 14),
+                            ),
+                            onSubmitted: (_) {
+                              if (_delivery == 'steer' || !running) _send();
+                            },
                           ),
-                          onSubmitted: (_) {
-                            if (_delivery == 'steer' || !running) _send();
-                          },
                         ),
-                        Row(
-                          children: [
-                            IconButton(
-                              tooltip: 'Attach & commands',
-                              onPressed: _recording ? null : _attachMenu,
-                              visualDensity: VisualDensity.compact,
-                              icon: HarvIcon('plus', size: 22, color: colors.textMuted),
-                            ),
-                            ConstrainedBox(constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.2), child: _selChip(context, agentLabel, () => showAgentSheet(context))),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: _selChip(context, modelLabel, () => showModelSheet(context)),
-                              ),
-                            ),
-                            if (running) ...[
-                              const SizedBox(width: 6),
-                              _selChip(context, _delivery, () => setState(() => _delivery = _delivery == 'steer' ? 'queue' : 'steer')),
-                            ],
-                            if (status != null && status != 'delivered')
-                              Padding(
-                                padding: const EdgeInsets.only(left: 6),
-                                child: Text(
-                                  status == 'queued' ? 'q($pendingCount)' : status,
-                                  style: monoStyle(context, size: 10.5, color: status == 'failed' ? colors.danger : colors.warning),
+                        if (running && canSend)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Semantics(
+                              button: true,
+                              label: 'Send mode: $_delivery. Tap to switch',
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => setState(() => _delivery = _delivery == 'steer' ? 'queue' : 'steer'),
+                                child: Container(
+                                  height: 32,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  decoration: BoxDecoration(color: colors.surfaceHigh, borderRadius: BorderRadius.circular(8)),
+                                  child: Row(children: [
+                                    Text(_delivery == 'steer' ? 'Steer' : 'Queue', style: const TextStyle(fontSize: 13)),
+                                    const SizedBox(width: 4),
+                                    const Icon(LucideIcons.arrowUpDown, size: 13),
+                                  ]),
                                 ),
                               ),
-                            GestureDetector(
-                              onLongPress: _toggleRecord,
-                              child: IconButton(
-                                
-                                onPressed: _recording ? _toggleRecord : _toggleLiveStt,
-                                visualDensity: VisualDensity.compact,
-                                icon: HarvIcon((_listening || _recording) ? 'stop' : 'mic', size: 21, color: (_listening || _recording) ? colors.danger : colors.textMuted),
-                              ),
                             ),
-                            const SizedBox(width: 4),
-                            if (running && canSend) IconButton(tooltip: 'Send', onPressed: _send, icon: HarvIcon('send', size: 22, color: colors.text)),
-                            if (running) IconButton.filled( tooltip: 'Stop turn',
-                                onPressed: () => c.interruptActive(),
-                                style: IconButton.styleFrom(
-                                  backgroundColor: colors.primary,
-                                  foregroundColor: colors.onPrimary,
-                                  minimumSize: const Size(38, 38),
-                                  maximumSize: const Size(38, 38),
-                                  padding: EdgeInsets.zero,
-                                ),
-                                icon: HarvIcon('stop', size: 20, color: colors.onPrimary),
-                              )
-                            else
-                              IconButton.filled(
-                                tooltip: 'Send',
-                                onPressed: canSend ? _send : () => _focus.requestFocus(),
-                                style: IconButton.styleFrom(
-                                  backgroundColor: canSend ? colors.primary : colors.surfaceHigh,
-                                  foregroundColor: canSend ? colors.onPrimary : colors.textFaint,
-                                  minimumSize: const Size(38, 38),
-                                  maximumSize: const Size(38, 38),
-                                  padding: EdgeInsets.zero,
-                                ),
-                                icon: HarvIcon(_sending ? 'wait' : 'send', size: 20, color: canSend ? colors.onPrimary : colors.textFaint),
-                              ),
-                          ],
+                          ),
+                        GestureDetector(
+                          onLongPress: _toggleRecord,
+                          child: IconButton(
+                            onPressed: _recording ? _toggleRecord : _toggleLiveStt,
+                            icon: HarvIcon((_listening || _recording) ? 'stop' : 'mic', size: 18, color: (_listening || _recording) ? colors.danger : colors.text),
+                          ),
                         ),
-                      ],
-                    ),
+                        if (running && !canSend && !_sending)
+                          IconButton(tooltip: 'Stop turn', onPressed: () => c.interruptActive(), icon: _pop('stop', HarvIcon('stop', size: 18, color: colors.text)))
+                        else
+                          IconButton(
+                            tooltip: 'Send',
+                            onPressed: canSend ? _send : () => _focus.requestFocus(),
+                            icon: HarvIcon(_sending ? 'wait' : 'send', size: 20, color: canSend ? colors.text : colors.textMuted),
+                          ),
+                      ]),
+                    ]),
                   ),
+                  // Hidden while the keyboard is up, so the keyboard covers everything below the input.
+                  if (View.of(context).viewInsets.bottom == 0 && !_showBuiltinKb)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+                      child: Row(children: [
+                        Expanded(
+                          child: Text(
+                            'HARVIS can make mistakes. Check important changes.',
+                            maxLines: 2,
+                            style: TextStyle(fontSize: 12, color: colors.textMuted),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _modeSwitch(context, c),
+                        const SizedBox(width: 6),
+                        _selChip(context, modelLabel, () => showModelSheet(context)),
+                      ]),
+                    ),
                 ],
               ),
             ),
@@ -2207,24 +2126,54 @@ class _ComposerState extends State<_Composer> {
     );
   }
 
+  Widget _pop(String key, Widget child) => TweenAnimationBuilder<double>(
+        key: ValueKey(key),
+        tween: Tween(begin: 0, end: 1),
+        duration: const Duration(milliseconds: 700),
+        builder: (_, t, c) => Transform.scale(scale: 1 + 0.25 * math.sin(math.pi * t) * (1 - t), child: c),
+        child: child,
+      );
+
+  Widget _modeSwitch(BuildContext context, HarvController c) {
+    final colors = context.colors;
+    final primary = c.agents.where((a) => !a.hidden && a.mode != 'subagent').toList();
+    final onlyPlanBuild = primary.length == 2 && primary.every((a) => a.id == 'plan' || a.id == 'build');
+    if (!onlyPlanBuild) return _selChip(context, c.currentAgent, () => showAgentSheet(context));
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(color: colors.surface, borderRadius: BorderRadius.circular(8)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        for (final id in const ['plan', 'build'])
+          Semantics(
+            selected: c.currentAgent == id,
+            button: true,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => c.setActiveAgent(id),
+              child: Container(
+                height: 32,
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 9),
+                decoration: BoxDecoration(color: c.currentAgent == id ? colors.surfaceHigh : Colors.transparent, borderRadius: BorderRadius.circular(6)),
+                child: Text(id == 'plan' ? 'Plan' : 'Build', style: TextStyle(fontSize: 12, color: c.currentAgent == id ? colors.text : colors.textMuted)),
+              ),
+            ),
+          ),
+      ]),
+    );
+  }
+
   Widget _selChip(BuildContext context, String label, VoidCallback onTap) {
     final colors = context.colors;
     return InkWell(
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(8),
       onTap: onTap,
       child: Container(
-        constraints: const BoxConstraints(minHeight: 34, maxWidth: 135),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: colors.border),
-        ),
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: colors.text),
-        ),
+        height: 36,
+        constraints: const BoxConstraints(maxWidth: 110),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(color: colors.surface, borderRadius: BorderRadius.circular(8)),
+        child: Center(widthFactor: 1, child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: colors.text))),
       ),
     );
   }
@@ -2234,52 +2183,65 @@ class _ComposerState extends State<_Composer> {
     final isImage = f.isImage && f.uri.startsWith('data:');
     final isAudio = f.isAudio || f.uri.endsWith('.m4a');
     final localPath = f.uri.startsWith('file://') ? Uri.parse(f.uri).toFilePath() : null;
+    final playable = isAudio && localPath != null;
+    final name = Text(f.name ?? 'attachment', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: colors.textMuted));
+    Widget body;
+    if (isImage) {
+      body = GestureDetector(
+        onTap: () {
+          final bytes = decodeDataUrlCached(f.uri);
+          if (bytes != null) Navigator.of(context).push(MaterialPageRoute(builder: (_) => InteractiveImageViewer(bytes: bytes, title: f.name ?? 'Image')));
+        },
+        child: SizedBox.expand(child: PinchableImage(dataUrl: f.uri)),
+      );
+    } else if (playable) {
+      body = Column(children: [
+        Expanded(
+          child: IconButton(
+            tooltip: _playingPath == localPath ? 'Stop playback' : 'Play voice note',
+            onPressed: () => _player.toggle(localPath),
+            icon: Icon(_playingPath == localPath ? LucideIcons.square : LucideIcons.play, size: 18, color: colors.text),
+          ),
+        ),
+        if (File(localPath).existsSync())
+          InkWell(
+            onTap: () => _transcribeAudioAttachment(f, index, localPath),
+            child: Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Text('Transcribe', style: TextStyle(fontSize: 11, color: colors.text))),
+          ),
+      ]);
+    } else {
+      body = Padding(
+        padding: const EdgeInsets.all(4),
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(isAudio ? LucideIcons.audioLines : LucideIcons.fileText, size: 18, color: colors.textMuted), const SizedBox(height: 4), name]),
+      );
+    }
     return Container(
-      margin: const EdgeInsets.only(right: 6),
-      padding: const EdgeInsets.fromLTRB(6, 4, 2, 4),
-      decoration: BoxDecoration(color: colors.surfaceRaised, borderRadius: BorderRadius.circular(10), border: Border.all(color: colors.border)),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (isImage)
-            GestureDetector(
-              onTap: () {
-                final bytes = decodeDataUrlCached(f.uri);
-                if (bytes != null) {
-                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => InteractiveImageViewer(bytes: bytes, title: f.name ?? 'Image')));
-                }
-              },
-              child: ClipRRect(borderRadius: BorderRadius.circular(6), child: SizedBox(width: 38, height: 38, child: PinchableImage(dataUrl: f.uri))),
-            )
-          else if (isAudio && localPath != null)
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              tooltip: _playingPath == localPath ? 'Stop playback' : 'Play voice note',
-              iconSize: 20,
-              onPressed: () => _player.toggle(localPath),
-              icon: Icon(_playingPath == localPath ? Icons.stop_rounded : Icons.play_arrow_rounded, color: colors.primary),
-            )
-          else
-            Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: Icon(f.isAudio ? Icons.graphic_eq_rounded : (f.isImage ? Icons.image_outlined : Icons.description_outlined), size: 18, color: colors.primary)),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 130),
-            child: Text(f.name ?? 'attachment', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: colors.text)),
-          ),
-          if (isAudio && localPath != null && File(localPath).existsSync())
-            TextButton(
-              style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6), minimumSize: const Size(0, 28), tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-              onPressed: () => _transcribeAudioAttachment(f, index, localPath),
-              child: const Text('Transcribe', style: TextStyle(fontSize: 11.5)),
+      width: 72,
+      height: 72,
+      margin: const EdgeInsets.only(right: 8),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(color: colors.surfaceHigh, borderRadius: BorderRadius.circular(12)),
+      foregroundDecoration: BoxDecoration(borderRadius: BorderRadius.circular(12), border: Border.all(color: colors.border)),
+      child: Stack(fit: StackFit.expand, children: [
+        body,
+        Positioned(
+          top: 0,
+          right: 0,
+          child: Semantics(
+            button: true,
+            label: 'Remove attachment',
+            child: GestureDetector(
+              onTap: () => setState(() => _attachments.removeAt(index)),
+              child: Container(
+                width: 26,
+                height: 26,
+                decoration: const BoxDecoration(color: Color(0xBB000000), borderRadius: BorderRadius.only(bottomLeft: Radius.circular(10))),
+                child: const Icon(LucideIcons.x, size: 14, color: Colors.white),
+              ),
             ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            iconSize: 15,
-            tooltip: 'Remove attachment',
-            onPressed: () => setState(() => _attachments.removeAt(index)),
-            icon: Icon(Icons.close_rounded, color: colors.textMuted),
           ),
-        ],
-      ),
+        ),
+      ]),
     );
   }
 }
@@ -2450,159 +2412,126 @@ Future<void> showSessionOptions(BuildContext context) async {
   final colors = context.colors;
   final s = c.activeSession;
   if (s == null) return;
-  await showAppSheet<void>(
-    context,
-    builder: (ctx) => SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SheetHeader(s.displayTitle, subtitle: '${s.agent ?? 'build'} · ${s.model?.ref ?? 'default'} · ${s.id}'),
-          _opt(ctx, Icons.memory_rounded, 'Model & variant', s.model?.ref ?? 'default', () { Navigator.pop(ctx); showModelSheet(context); }),
-          _opt(ctx, Icons.smart_toy_outlined, 'Agent', s.agent ?? 'build', () { Navigator.pop(ctx); showAgentSheet(context); }),
-          _opt(ctx, Icons.compress_rounded, 'Compact context', 'Summarize history to free context', () async {
-            Navigator.pop(ctx);
-            await c.compactActive();
-          }),
-          _opt(ctx, Icons.fork_right_rounded, 'Fork session', 'Branch a new session from this one', () async {
-            Navigator.pop(ctx);
-            await c.forkActive();
-          }),
-          _opt(ctx, Icons.redo_rounded, 'Redo last undo', c.canRedo ? 'Restore reverted turn' : 'Nothing to redo', c.canRedo ? () async {
-            Navigator.pop(ctx);
-            await c.redo();
-          } : null),
-          _opt(ctx, Icons.difference_outlined, 'Session changes', 'Files changed in this session', () async {
-            Navigator.pop(ctx);
-            await c.fetchSessionDiff();
-            if (context.mounted) showSessionDiffSheet(context);
-          }),
-          _opt(ctx, Icons.description_outlined, 'Plan files', '.harvis/plans/*.md with approve / revise', () async {
-            Navigator.pop(ctx);
-            showPlansSheet(context);
-          }),
-          _opt(ctx, Icons.account_tree_outlined, 'Worktrees', 'Git worktrees for this project', () async {
-            Navigator.pop(ctx);
-            showWorktreesSheet(context);
-          }),
-          _opt(ctx, Icons.rule_rounded, 'Saved permissions', 'Always-allow rules on the desktop', () async {
-            Navigator.pop(ctx);
-            showSavedPermissionsSheet(context);
-          }),
-          _opt(ctx, Icons.ios_share_rounded, 'Export markdown', 'Share the full transcript', () async {
-            Navigator.pop(ctx);
-            final md = await c.exportMarkdown(s.id);
-            if (md.isNotEmpty) await c.services.shareText(md, subject: s.displayTitle);
-          }),
-          _opt(ctx, Icons.data_object_rounded, 'Export JSON', 'Raw session export', () async {
-            Navigator.pop(ctx);
-            final js = await c.exportJson(s.id);
-            if (js.isNotEmpty) await c.services.shareText(js, subject: '${s.displayTitle}.json');
-          }),
-          _opt(ctx, Icons.more_horiz_rounded, 'Rename, pin, archive, delete…', null, () {
-            Navigator.pop(ctx);
-            showSessionActionSheet(context, s);
-          }),
-          const SizedBox(height: 6),
-        ],
-      ),
-    ),
-  );
-  
-}
+  final top = MediaQuery.paddingOf(context).top + 52;
+  await showHarvMenu(context, right: 8, top: top, width: 290, origin: Alignment.topRight, builder: (ctx) {
+    void run(VoidCallback f) {
+      Navigator.pop(ctx);
+      f();
+    }
 
-Widget _opt(BuildContext ctx, IconData icon, String title, String? subtitle, VoidCallback? onTap) {
-  final colors = ctx.colors;
-  return ListTile(
-    dense: true,
-    enabled: onTap != null,
-    leading: Icon(icon, size: 20, color: onTap == null ? colors.textFaint : colors.primary),
-    title: Text(title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: onTap == null ? colors.textFaint : colors.text)),
-    subtitle: subtitle == null ? null : Text(subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: monoStyle(ctx, size: 11.5, color: colors.textMuted)),
-    trailing: onTap == null ? null : Icon(Icons.chevron_right_rounded, size: 18, color: colors.textMuted),
-    onTap: onTap,
-  );
+    Widget tile(IconData icon, String label, VoidCallback f) => Expanded(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => run(f),
+            child: Container(
+              height: 58,
+              margin: const EdgeInsets.all(2),
+              decoration: BoxDecoration(color: colors.surfaceHigh, borderRadius: BorderRadius.circular(10)),
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(icon, size: 18, color: colors.text), const SizedBox(height: 4), Text(label, style: TextStyle(fontSize: 11, color: colors.text))]),
+            ),
+          ),
+        );
+    Widget item(IconData icon, String label, VoidCallback? f, {Color? color}) => HarvMenuItem(icon: icon, label: label, color: color, onTap: f == null ? null : () => run(f));
+    final usage = c.contextUsage;
+    final pinned = c.settings.isPinned(s.id);
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(s.displayTitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: colors.text)),
+          Text(s.id, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: colors.textMuted)),
+        ]),
+      ),
+      Row(children: [
+        tile(LucideIcons.pencil, 'Rename', () async {
+          final name = await promptTextDialog(context, title: 'Rename session', initialValue: s.title, hintText: 'Session title');
+          if (name != null && name.trim().isNotEmpty) await c.renameSession(s.id, name);
+        }),
+        tile(pinned ? LucideIcons.pinOff : LucideIcons.pin, pinned ? 'Unpin' : 'Pin', () => c.togglePin(s.id)),
+        tile(LucideIcons.download, 'Export', () => showHarvMenu(context, right: 8, top: top, width: 220, origin: Alignment.topRight, builder: (x) {
+              Widget export(IconData i, String l, Future<String> Function() get, String subject) => HarvMenuItem(icon: i, label: l, onTap: () async {
+                    Navigator.pop(x);
+                    final out = await get();
+                    if (out.isNotEmpty) await c.services.shareText(out, subject: subject);
+                  });
+              return Column(mainAxisSize: MainAxisSize.min, children: [
+                export(LucideIcons.fileText, 'Export markdown', () => c.exportMarkdown(s.id), s.displayTitle),
+                export(LucideIcons.braces, 'Export JSON', () => c.exportJson(s.id), '${s.displayTitle}.json'),
+              ]);
+            })),
+        tile(s.archived ? LucideIcons.archiveRestore : LucideIcons.archive, s.archived ? 'Unarchive' : 'Archive', () => c.archiveSession(s.id, archived: !s.archived)),
+      ]),
+      if (usage != null && usage.hasData)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 12, 10, 8),
+          child: Column(children: [
+            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              Text('Context', style: TextStyle(fontSize: 12, color: colors.textMuted)),
+              Text('${(usage.used / 1000).round()}k / ${(usage.limit / 1000).round()}k', style: TextStyle(fontSize: 12, color: colors.textMuted)),
+            ]),
+            const SizedBox(height: 6),
+            LinearProgressIndicator(minHeight: 4, borderRadius: BorderRadius.circular(2), value: (usage.used / usage.limit).clamp(0.0, 1.0).toDouble(), backgroundColor: colors.border, color: colors.secondary),
+          ]),
+        ),
+      item(LucideIcons.fileDiff, 'Session changes', () async {
+        await c.fetchSessionDiff();
+        if (context.mounted) showSessionDiffSheet(context);
+      }),
+      item(LucideIcons.terminal, 'Agent terminal', () => c.openAgentTerminal(s.id)),
+      item(LucideIcons.listChecks, 'Plan files', () => showPlansSheet(context)),
+      HarvMenuItem(icon: LucideIcons.cpu, label: 'Model & variant', note: s.model?.ref ?? 'default', onTap: () => run(() => showModelSheet(context))),
+      HarvMenuItem(icon: LucideIcons.bot, label: 'Agent', note: s.agent ?? 'build', onTap: () => run(() => showAgentSheet(context))),
+      Divider(height: 9, color: colors.border),
+      item(LucideIcons.minimize2, 'Compact context', () => c.compactActive()),
+      item(LucideIcons.gitFork, 'Fork session', () => c.forkActive()),
+      HarvMenuItem(icon: LucideIcons.redo2, label: 'Redo last undo', note: c.canRedo ? null : 'Nothing to redo', onTap: c.canRedo ? () => run(() => c.redo()) : null),
+      item(LucideIcons.gitBranch, 'Worktrees', () => showWorktreesSheet(context)),
+      item(LucideIcons.shieldCheck, 'Saved permissions', () => showSavedPermissionsSheet(context)),
+      item(LucideIcons.copy, 'Copy session id', () => copyWithToast(context, s.id, label: 'Session id copied')),
+      Divider(height: 9, color: colors.border),
+      item(LucideIcons.trash2, 'Delete session', () async {
+        final ok = await confirmDialog(context, title: 'Delete session?', message: 'This removes "${s.displayTitle}" and its messages from the desktop. It cannot be undone.', confirm: 'Delete', destructive: true);
+        if (ok == true) await c.deleteSession(s.id);
+      }, color: colors.danger),
+    ]);
+  });
 }
 
 Future<void> showSessionActionSheet(BuildContext context, SessionInfo session) async {
   final c = AppScope.read(context);
   final colors = context.colors;
   final pinned = c.settings.isPinned(session.id);
-  await showAppSheet<void>(
-    context,
-    builder: (ctx) => SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SheetHeader(session.displayTitle, subtitle: session.id),
-          ListTile(
-            dense: true,
-            leading: Icon(Icons.drive_file_rename_outline_rounded, color: colors.primary, size: 20),
-            title: const Text('Rename'),
-            onTap: () async {
-              final name = await promptTextDialog(ctx, title: 'Rename session', initialValue: session.title, hintText: 'Session title');
-              if (name != null && name.trim().isNotEmpty) await c.renameSession(session.id, name);
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-          ),
-          ListTile(
-            dense: true,
-            leading: Icon(pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded, color: colors.warning, size: 20),
-            title: Text(pinned ? 'Unpin' : 'Pin to top'),
-            onTap: () {
-              c.togglePin(session.id);
-              Navigator.pop(ctx);
-            },
-          ),
-          ListTile(
-            dense: true,
-            leading: Icon(Icons.archive_outlined, color: colors.primary, size: 20),
-            title: Text(session.archived ? 'Unarchive' : 'Archive'),
-            onTap: () {
-              Navigator.pop(ctx);
-              c.archiveSession(session.id, archived: !session.archived);
-            },
-          ),
-          ListTile(
-            dense: true,
-            leading: Icon(Icons.fork_right_rounded, color: colors.primary, size: 20),
-            title: const Text('Fork session'),
-            onTap: () {
-              Navigator.pop(ctx);
-              if (c.activeSessionId != session.id) {
-                c.openSession(session.id).then((_) => c.forkActive());
-              } else {
-                c.forkActive();
-              }
-            },
-          ),
-          ListTile(
-            dense: true,
-            leading: Icon(Icons.copy_rounded, color: colors.textMuted, size: 20),
-            title: const Text('Copy session id'),
-            onTap: () {
-              Navigator.pop(ctx);
-              copyWithToast(context, session.id, label: 'Session id copied');
-            },
-          ),
-          const Divider(),
-          ListTile(
-            dense: true,
-            leading: Icon(Icons.delete_outline_rounded, color: colors.danger, size: 20),
-            title: Text('Delete session', style: TextStyle(color: colors.danger, fontWeight: FontWeight.w600)),
-            onTap: () async {
-              Navigator.pop(ctx);
-              final ok = await confirmDialog(context, title: 'Delete session?', message: 'This removes "${session.displayTitle}" and its messages from the desktop. It cannot be undone.', confirm: 'Delete', destructive: true);
-              if (ok == true) await c.deleteSession(session.id);
-            },
-          ),
-        ],
-      ),
-    ),
-  );
+  final box = context.findRenderObject() as RenderBox;
+  final at = box.localToGlobal(box.size.centerRight(Offset.zero));
+  // The row can be rebuilt while the menu is open, so dialogs use the navigator's context.
+  final host = Navigator.of(context).context;
+  await showHarvMenuAt(context, at, builder: (ctx) {
+    Widget item(IconData icon, String label, VoidCallback f, {Color? color}) => HarvMenuItem(icon: icon, label: label, color: color, onTap: () {
+          Navigator.pop(ctx);
+          f();
+        });
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      item(LucideIcons.pencil, 'Rename', () async {
+        final name = await promptTextDialog(host, title: 'Rename session', initialValue: session.title, hintText: 'Session title');
+        if (name != null && name.trim().isNotEmpty) await c.renameSession(session.id, name);
+      }),
+      item(pinned ? LucideIcons.pinOff : LucideIcons.pin, pinned ? 'Unpin' : 'Pin to top', () => c.togglePin(session.id)),
+      item(session.archived ? LucideIcons.archiveRestore : LucideIcons.archive, session.archived ? 'Unarchive' : 'Archive', () => c.archiveSession(session.id, archived: !session.archived)),
+      item(LucideIcons.gitFork, 'Fork session', () {
+        if (c.activeSessionId != session.id) {
+          c.openSession(session.id).then((_) => c.forkActive());
+        } else {
+          c.forkActive();
+        }
+      }),
+      item(LucideIcons.copy, 'Copy session id', () => copyWithToast(host, session.id, label: 'Session id copied')),
+      Divider(height: 9, color: colors.border),
+      item(LucideIcons.trash2, 'Delete session', () async {
+        final ok = await confirmDialog(host, title: 'Delete session?', message: 'This removes "${session.displayTitle}" and its messages from the desktop. It cannot be undone.', confirm: 'Delete', destructive: true);
+        if (ok == true) await c.deleteSession(session.id);
+      }, color: colors.danger),
+    ]);
+  });
 }
 
 Future<void> showArchivedSheet(BuildContext context) async {
@@ -2656,68 +2585,36 @@ Future<void> showAgentSheet(BuildContext context) async {
   final c = AppScope.read(context);
   final colors = context.colors;
   final current = c.currentAgent;
-  await showAppSheet<void>(
-    context,
-    builder: (ctx) => Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const SheetHeader('Agent mode', subtitle: 'Primary agents switch the active chat mode; subagents can be invoked with @name'),
-        Flexible(
-          child: c.agents.isEmpty
-              ? Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Text('No agents reported by the desktop server.', style: TextStyle(fontSize: 13, color: colors.textMuted)),
-                )
-              : ListView(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-                  children: [
-                    for (final a in c.agents)
-                      ListTile(
-                        dense: true,
-                        leading: Icon(
-                          a.mode == 'subagent' ? Icons.account_tree_outlined : Icons.smart_toy_outlined,
-                          color: a.id == current ? colors.primary : colors.textMuted,
-                          size: 20,
-                        ),
-                        title: Row(
-                          children: [
-                            Flexible(child: Text(a.name.isEmpty ? a.id : a.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14, color: colors.text))),
-                            const SizedBox(width: 6),
-                            Pill(label: a.mode, color: a.mode == 'subagent' ? colors.secondary : colors.primary),
-                          ],
-                        ),
-                        subtitle: a.description.isEmpty ? null : Text(a.description, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: colors.textMuted, height: 1.3)),
-                        trailing: a.id == current ? Icon(Icons.check_circle_rounded, color: colors.primary, size: 19) : null,
-                        onTap: () async {
-                          Navigator.pop(ctx);
-                          if (a.mode == 'subagent') {
-                            copyWithToast(context, '@${a.id} ', label: 'Copied @${a.id} — paste in prompt to invoke subagent');
-                          } else {
-                            await c.setActiveAgent(a.id);
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Agent switched to ${a.name.isEmpty ? a.id : a.name}'), duration: const Duration(milliseconds: 1200), behavior: SnackBarBehavior.floating),
-                              );
-                            }
-                          }
-                        },
-                      ),
-                  ],
-                ),
-        ),
-      ],
-    ),
-  );
+  await showHarvMenu(context, right: 12, bottom: MediaQuery.paddingOf(context).bottom + 56, width: 300, origin: Alignment.bottomRight, builder: (ctx) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (c.agents.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('No agents reported by the desktop server.')),
+        for (final a in c.agents)
+          HarvMenuItem(
+            icon: a.mode == 'subagent' ? LucideIcons.network : LucideIcons.bot,
+            label: a.name.isEmpty ? a.id : a.name,
+            note: a.description.isEmpty ? null : a.description,
+            selected: a.id == current,
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              Pill(label: a.mode, color: a.mode == 'subagent' ? colors.secondary : colors.primary),
+              if (a.id == current) Padding(padding: const EdgeInsets.only(left: 6), child: Icon(LucideIcons.check, size: 16, color: colors.secondary)),
+            ]),
+            onTap: () async {
+              Navigator.pop(ctx);
+              if (a.mode == 'subagent') {
+                copyWithToast(context, '@${a.id} ', label: 'Copied @${a.id} — paste in prompt to invoke subagent');
+                return;
+              }
+              await c.setActiveAgent(a.id);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Agent switched to ${a.name.isEmpty ? a.id : a.name}'), duration: const Duration(milliseconds: 1200), behavior: SnackBarBehavior.floating));
+              }
+            },
+          ),
+      ]));
 }
 
 Future<void> showModelSheet(BuildContext context) async {
   final c = AppScope.read(context);
-  await showAppSheet<void>(
-    context,
-    builder: (_) => _ModelSheet(controller: c),
-  );
+  await showHarvMenu(context, right: 12, bottom: MediaQuery.paddingOf(context).bottom + 56, width: 320, origin: Alignment.bottomRight, builder: (_) => _ModelSheet(controller: c));
 }
 
 class _ModelSheet extends StatefulWidget {
@@ -2760,72 +2657,36 @@ class _ModelSheetState extends State<_ModelSheet> {
     final colors = context.colors;
     final current = c.currentModel;
     final sel = _selected;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SheetHeader('Model & variant', subtitle: c.models.isEmpty ? 'No models reported by the server' : 'Tap any model to switch immediately'),
-        if (sel != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('VARIANT · ${sel.name.isEmpty ? sel.id : sel.name}', style: TextStyle(fontFamily: HarvisTheme.codeFont, fontSize: 10.5, letterSpacing: 1.1, fontWeight: FontWeight.w700, color: colors.textFaint)),
-                const SizedBox(height: 5),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final v in sel.variants)
-                      ChoiceChip(
-                        label: Text(v),
-                        selected: (current?.id == sel.id && (current?.variant ?? 'default') == v),
-                        onSelected: (_) => _apply(sel, variant: v),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text('Context ${sel.contextLimit > 0 ? sel.contextLimit : '—'} · output ${sel.outputLimit > 0 ? sel.outputLimit : '—'} · ${sel.providerID}', style: monoStyle(context, size: 11, color: colors.textMuted)),
-              ],
-            ),
-          ),
-        Flexible(
-          child: c.models.isEmpty
-              ? Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Text('No models available yet. Pull to refresh or check providers on desktop.', style: TextStyle(fontSize: 13, color: colors.textMuted)),
-                )
-              : ListView(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-                  children: [
-                    for (final m in c.models)
-                      ListTile(
-                        dense: true,
-                        leading: Icon(Icons.memory_rounded, size: 20, color: m.id == current?.id ? colors.primary : colors.textMuted),
-                        title: Text(m.name.isEmpty ? m.id : m.name, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: colors.text)),
-                        subtitle: Text('${m.providerID}/${m.id}', style: monoStyle(context, size: 11, color: colors.textMuted)),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (m.id == current?.id) Icon(Icons.check_circle_rounded, color: colors.primary, size: 18),
-                            IconButton(
-                              tooltip: 'Pick variant',
-                              visualDensity: VisualDensity.compact,
-                              iconSize: 18,
-                              icon: Icon(Icons.tune_rounded, color: m.id == sel?.id ? colors.primary : colors.textMuted),
-                              onPressed: () => setState(() => _selected = m),
-                            ),
-                          ],
-                        ),
-                        onTap: () => _apply(m, variant: current?.id == m.id ? current?.variant : null),
-                      ),
-                  ],
-                ),
+    String title(ModelInfo m) => m.name.isEmpty ? m.id : m.name;
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (c.models.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('No models reported by the server')),
+      for (final m in c.models)
+        HarvMenuItem(
+          label: title(m),
+          note: '${m.providerID}/${m.id}',
+          onTap: () => _apply(m, variant: current?.id == m.id ? current?.variant : null),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (m.id == current?.id) Icon(LucideIcons.check, size: 16, color: colors.secondary),
+            if (m.variants.isNotEmpty)
+              IconButton(tooltip: 'Pick variant', icon: Icon(LucideIcons.slidersHorizontal, size: 16, color: m.id == sel?.id ? colors.text : colors.textMuted), onPressed: () => setState(() => _selected = m)),
+          ]),
+        ),
+      if (sel != null) ...[
+        Divider(height: 9, color: colors.border),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Variant for ${title(sel)}', style: TextStyle(fontSize: 12, color: colors.textMuted)),
+            const SizedBox(height: 6),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final v in sel.variants) ChoiceChip(label: Text(v), selected: current?.id == sel.id && (current?.variant ?? 'default') == v, onSelected: (_) => _apply(sel, variant: v)),
+            ]),
+            const SizedBox(height: 6),
+            Text('Context ${sel.contextLimit > 0 ? sel.contextLimit : '—'}, output ${sel.outputLimit > 0 ? sel.outputLimit : '—'}', style: TextStyle(fontSize: 11, color: colors.textMuted)),
+          ]),
         ),
       ],
-    );
+    ]);
   }
 }
 

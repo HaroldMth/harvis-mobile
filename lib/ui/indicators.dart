@@ -57,11 +57,12 @@ class ToolIcon extends StatelessWidget {
   Widget build(BuildContext context) {
     final icon = switch (name) {
       'bash' => LucideIcons.terminal,
-      'edit' || 'write' || 'apply_patch' => LucideIcons.pencil,
+      'edit' || 'write' || 'apply_patch' => LucideIcons.penLine,
       'read' => LucideIcons.fileText,
       'grep' || 'glob' => LucideIcons.search,
-      'webfetch' || 'websearch' => LucideIcons.globe,
-      'task' => LucideIcons.gitBranch,
+      'webfetch' => LucideIcons.link,
+      'websearch' => LucideIcons.globe,
+      'task' => LucideIcons.bot,
       'thought' => LucideIcons.sparkles,
       _ => LucideIcons.box,
     };

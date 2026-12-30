@@ -1,10 +1,13 @@
+import 'menu.dart';
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart' hide FormField;
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/theme.dart';
+import 'chat_style.dart';
 import 'indicators.dart';
 import 'tool_cards.dart';
 import '../protocol/models.dart';
@@ -41,7 +44,7 @@ class TurnTile extends StatelessWidget {
     if (t is UserTurn) {
       return RepaintBoundary(
         child: Padding(
-          padding: const EdgeInsets.only(bottom: 18),
+          padding: const EdgeInsets.only(top: 14, bottom: 8),
           child: _UserBubble(
             message: t.message,
             onEditResend: onEditResend,
@@ -52,7 +55,7 @@ class TurnTile extends StatelessWidget {
     if (t is AssistantTurn) {
       return RepaintBoundary(
         child: Padding(
-          padding: const EdgeInsets.only(bottom: 20),
+          padding: const EdgeInsets.only(bottom: 6),
           child: _AssistantTurnView(
             turn: t,
             sessionId: sessionId,
@@ -79,28 +82,23 @@ class _UserBubble extends StatelessWidget {
 
   const _UserBubble({required this.message, this.onEditResend});
 
-  Future<void> _longPress(BuildContext context) async {
+  Future<void> _longPress(BuildContext context, Offset at) async {
     final c = AppScope.read(context);
     final text = message.text.trim();
-    await showAppSheet<void>(
-      context,
-      builder: (ctx) => Column(
+    await showHarvMenuAt(context, at, builder: (ctx) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const SheetHeader('Your message'),
           if (text.isNotEmpty)
-            ListTile(
-              leading: const Icon(Icons.copy_rounded),
-              title: const Text('Copy text'),
+            HarvMenuItem(
+              icon: LucideIcons.copy, label: 'Copy text',
               onTap: () {
                 Navigator.pop(ctx);
                 copyWithToast(context, text, label: 'Copied');
               },
             ),
           if (onEditResend != null && text.isNotEmpty)
-            ListTile(
-              leading: const Icon(Icons.edit_outlined),
-              title: const Text('Edit and resend'),
+            HarvMenuItem(
+              icon: LucideIcons.pencil, label: 'Edit and resend',
               onTap: () {
                 Navigator.pop(ctx);
                 onEditResend!(text);
@@ -109,26 +107,21 @@ class _UserBubble extends StatelessWidget {
           if (message.id.isNotEmpty &&
               !message.id.startsWith('msg_local_') &&
               !message.id.startsWith('stream_'))
-            ListTile(
-              leading: const Icon(Icons.fork_right_rounded),
-              title: const Text('Fork session from here'),
+            HarvMenuItem(
+              icon: LucideIcons.gitFork, label: 'Fork session from here',
               onTap: () async {
                 Navigator.pop(ctx);
                 await c.forkActive(before: message.id);
               },
             ),
-          ListTile(
-            leading: Icon(Icons.undo_rounded, color: context.colors.warning),
-            title: const Text('Undo to here'),
-            subtitle: const Text('Reverts this turn and its file changes'),
+          HarvMenuItem(
+              icon: LucideIcons.undo2, label: 'Undo to here', color: context.colors.warning, note: 'Reverts this turn and its file changes',
             onTap: () async {
               Navigator.pop(ctx); if (await confirmDialog(context, title: 'Undo to here?', message: 'This reverts the turn and its file changes.', confirm: 'Undo', destructive: true) == true) await c.undoTo(message.id);
             },
           ),
-          const SizedBox(height: 8),
         ],
-      ),
-    );
+      ));
   }
 
   @override
@@ -140,7 +133,7 @@ class _UserBubble extends StatelessWidget {
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onLongPress: () => _longPress(context),
+      onLongPressStart: (d) => _longPress(context, d.globalPosition),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
@@ -182,15 +175,15 @@ class _UserBubble extends StatelessWidget {
           if (text.isNotEmpty || (images.isEmpty && others.isEmpty))
             Align(
               alignment: Alignment.centerRight,
-              child: FractionallySizedBox( widthFactor: 0.86, child: Align( alignment: Alignment.centerRight, child: Container(
-                  padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),
+              child: FractionallySizedBox( widthFactor: 0.88, child: Align( alignment: Alignment.centerRight, child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   decoration: BoxDecoration(
                     color: c.userBubble,
-                    borderRadius: BorderRadius.circular(20),
+                    borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: c.userBubbleBorder),
                   ),
                   child: Text( message.text,
-                    style: TextStyle(fontSize: 15, color: c.text, height: 1.42),
+                    style: TextStyle(fontSize: 15, color: c.text, height: 1.45),
                   ),
                 ),
               ),),
@@ -214,9 +207,9 @@ class _UserFileBadge extends StatelessWidget {
       width: 112,
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: c.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: c.borderStrong),
+        color: c.surfaceRaised,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -263,58 +256,50 @@ class _AssistantTurnView extends StatelessWidget {
     return MarkdownBlock.stripAudioTagsForDisplay(raw);
   }
 
-  Future<void> _longPress(BuildContext context) async {
+  Future<void> _longPress(BuildContext context, Offset at) async {
     final c = AppScope.read(context);
     final sid = sessionId ?? c.activeSessionId;
     final copyText = _copyText();
     final speakText = turn.speakText;
 
-    await showAppSheet<void>(
-      context,
-      builder: (ctx) => Column(
+    await showHarvMenuAt(context, at, builder: (ctx) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const SheetHeader('Assistant reply'),
           if (turn.hasTrace)
-            ListTile(
-              leading: const Icon(Icons.list_alt_rounded),
-              title: const Text('View step summary'),
+            HarvMenuItem(
+              icon: LucideIcons.list, label: 'View step summary',
               onTap: () {
                 Navigator.pop(ctx);
                 showTurnSummarySheet(context, turn, onJumpDiff: onJumpDiff);
               },
             ),
           if (copyText.isNotEmpty)
-            ListTile(
-              leading: const Icon(Icons.copy_rounded),
-              title: const Text('Copy text'),
+            HarvMenuItem(
+              icon: LucideIcons.copy, label: 'Copy text',
               onTap: () {
                 Navigator.pop(ctx);
                 copyWithToast(context, copyText, label: 'Copied');
               },
             ),
           if (speakText.isNotEmpty)
-            ListTile(
-              leading: const Icon(Icons.volume_up_rounded),
-              title: const Text('Read aloud (TTS)'),
+            HarvMenuItem(
+              icon: LucideIcons.play, label: 'Read aloud (TTS)',
               onTap: () {
                 Navigator.pop(ctx);
                 c.speakText(speakText);
               },
             ),
           if (copyText.isNotEmpty)
-            ListTile(
-              leading: const Icon(Icons.ios_share_rounded),
-              title: const Text('Share'),
+            HarvMenuItem(
+              icon: LucideIcons.share2, label: 'Share',
               onTap: () {
                 Navigator.pop(ctx);
                 c.services.shareText(copyText, subject: 'HARVIS export');
               },
             ),
           if (sid != null)
-            ListTile(
-              leading: const Icon(Icons.refresh_rounded),
-              title: const Text('Regenerate response'),
+            HarvMenuItem(
+              icon: LucideIcons.rotateCw, label: 'Regenerate response',
               onTap: () async {
                 Navigator.pop(ctx);
                 await c.regenerateAssistantMessage(sid, turn.primaryMessageId);
@@ -323,18 +308,15 @@ class _AssistantTurnView extends StatelessWidget {
           if (turn.primaryMessageId.isNotEmpty &&
               !turn.primaryMessageId.startsWith('msg_local_') &&
               !turn.primaryMessageId.startsWith('stream_'))
-            ListTile(
-              leading: const Icon(Icons.fork_right_rounded),
-              title: const Text('Fork session from here'),
+            HarvMenuItem(
+              icon: LucideIcons.gitFork, label: 'Fork session from here',
               onTap: () async {
                 Navigator.pop(ctx);
                 await c.forkActive(before: turn.primaryMessageId);
               },
             ),
-          const SizedBox(height: 8),
         ],
-      ),
-    );
+      ));
   }
 
   @override
@@ -351,18 +333,16 @@ class _AssistantTurnView extends StatelessWidget {
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onLongPress: () => _longPress(context),
+      onLongPressStart: (d) => _longPress(context, d.globalPosition),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (turn.reasoningSteps.isNotEmpty)
-            ThoughtTile(
+          if (turn.reasoningSteps.isNotEmpty || turn.toolSteps.isNotEmpty)
+            StepGroup(
+              headline: turn.traceHeadline,
               thoughts: turn.reasoningSteps,
-              running: turn.running && turn.toolSteps.isEmpty && turn.textBlocks.isEmpty,
-            ),
-          if (turn.toolSteps.isNotEmpty)
-            ToolCardList(
               steps: turn.toolSteps,
+              thinking: turn.running && turn.toolSteps.isEmpty && turn.textBlocks.isEmpty,
               onDetails: () => showTurnSummarySheet(context, turn, onJumpDiff: onJumpDiff),
               onRetry: sid == null || turn.running ? null : (s) => ctrl.sendPrompt('Retry the step that failed: ${s.summary}', sessionId: sid),
             ),
@@ -404,8 +384,8 @@ class _AssistantTurnView extends StatelessWidget {
               padding: const EdgeInsets.all(11),
               decoration: BoxDecoration(
                 color: c.dangerSoft,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: c.danger.withValues(alpha: 0.45)),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: c.border),
               ),
               child: Text(err, style: monoStyle(context, size: 12, color: c.danger, height: 1.4)),
             ),
@@ -466,33 +446,18 @@ class _SystemTurnView extends StatelessWidget {
       case 'shell':
         return _ShellMessage(message: message, sessionId: sessionId);
       case 'compaction':
-        return Panel(
-          color: c.secondary.withValues(alpha: 0.08),
-          border: Border.all(color: c.secondary.withValues(alpha: 0.3)),
-          child: Row(
-            children: [
-              Icon(Icons.compress_rounded, size: 18, color: c.secondary),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Context compacted · ${message.summary ?? message.compactionStatus ?? ''}',
-                  style: TextStyle(fontSize: 12.5, color: c.textMuted),
-                ),
-              ),
-            ],
-          ),
-        );
+        return _MetaChip(icon: LucideIcons.minimize2, label: 'Context compacted · ${message.summary ?? message.compactionStatus ?? ''}', lines: 4);
       case 'idle':
         if (message.outcome == null || message.outcome == 'succeeded') {
           return const SizedBox.shrink();
         }
         return _OutcomeBanner(message: message);
       case 'agent-switched':
-        return _MetaChip(icon: Icons.switch_account_rounded, label: 'Agent → ${message.agent ?? message.text}');
+        return _MetaChip(icon: LucideIcons.bot, label: 'Agent → ${message.agent ?? message.text}');
       case 'model-switched':
-        return _MetaChip(icon: Icons.memory_rounded, label: 'Model → ${message.model?.ref ?? message.text}');
+        return _MetaChip(icon: LucideIcons.brain, label: 'Model → ${message.model?.ref ?? message.text}');
       case 'location-switched':
-        return _MetaChip(icon: Icons.folder_outlined, label: 'Workspace → ${message.text}');
+        return _MetaChip(icon: LucideIcons.folderCog, label: 'Workspace → ${message.text}');
       default:
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
@@ -508,18 +473,7 @@ class _SystemTurnView extends StatelessWidget {
 class _StreamingTail extends StatelessWidget {
   const _StreamingTail();
   @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: SizedBox(
-        width: 14,
-        height: 14,
-        child: HarvSpinner(color: c.primary.withValues(alpha: 0.75),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const Align(alignment: Alignment.centerLeft, child: TraceSpinner());
 }
 
 class _OutcomeBanner extends StatelessWidget {
@@ -533,14 +487,13 @@ class _OutcomeBanner extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(11),
       decoration: BoxDecoration(
-        color: col.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: col.withValues(alpha: 0.35)),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.border),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(failed ? Icons.error_outline_rounded : Icons.info_outline_rounded, size: 18, color: col),
+          Icon(failed ? LucideIcons.circleAlert : LucideIcons.info, size: 17, color: col),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -557,22 +510,23 @@ class _OutcomeBanner extends StatelessWidget {
 class _MetaChip extends StatelessWidget {
   final IconData icon;
   final String label;
-  const _MetaChip({required this.icon, required this.label});
+  final int lines;
+  const _MetaChip({required this.icon, required this.label, this.lines = 1});
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
-          Icon(icon, size: 14, color: c.textFaint),
-          const SizedBox(width: 6),
+          Icon(icon, size: 17, color: c.textMuted),
+          const SizedBox(width: 8),
           Flexible(
             child: Text(
               label,
-              maxLines: 1,
+              maxLines: lines,
               overflow: TextOverflow.ellipsis,
-              style: monoStyle(context, size: 11.5, color: c.textFaint),
+              style: TextStyle(fontSize: 13, color: c.textMuted),
             ),
           ),
         ],
@@ -617,7 +571,7 @@ class _ShellMessageState extends State<_ShellMessage> {
       margin: const EdgeInsets.only(bottom: 4),
       decoration: BoxDecoration(
         color: colors.codeBackground,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: colors.border),
       ),
       clipBehavior: Clip.antiAlias,
@@ -626,10 +580,9 @@ class _ShellMessageState extends State<_ShellMessage> {
         children: [
           Container(
             padding: const EdgeInsets.fromLTRB(12, 7, 6, 7),
-            color: colors.surfaceRaised,
             child: Row(
               children: [
-                Icon(Icons.terminal_rounded, size: 15, color: colors.primary),
+                Icon(LucideIcons.terminal, size: 17, color: colors.textMuted),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
@@ -645,7 +598,7 @@ class _ShellMessageState extends State<_ShellMessage> {
                     tooltip: 'Stop',
                     iconSize: 19,
                     onPressed: c.interruptActive,
-                    icon: Icon(Icons.stop_circle_outlined, color: colors.danger),
+                    icon: Icon(LucideIcons.square, color: colors.danger),
                   ),
               ],
             ),
@@ -671,7 +624,7 @@ class _ShellMessageState extends State<_ShellMessage> {
                     tooltip: _wrap ? 'Horizontal scroll' : 'Wrap lines',
                     iconSize: 16,
                     onPressed: () => setState(() => _wrap = !_wrap),
-                    icon: Icon(_wrap ? Icons.wrap_text_rounded : Icons.view_column_outlined, color: _wrap ? colors.primary : colors.textMuted),
+                    icon: Icon(_wrap ? LucideIcons.wrapText : LucideIcons.moveHorizontal, color: _wrap ? colors.primary : colors.textMuted),
                   ),
                   if (sid != null)
                     IconButton(
@@ -679,7 +632,7 @@ class _ShellMessageState extends State<_ShellMessage> {
                       tooltip: 'Watch in Terminal',
                       iconSize: 16,
                       onPressed: () => c.openAgentTerminal(sid),
-                      icon: Icon(Icons.open_in_new_rounded, color: colors.textMuted),
+                      icon: Icon(LucideIcons.squareTerminal, color: colors.textMuted),
                     ),
                   const Spacer(),
                   if (!running)
@@ -696,7 +649,7 @@ class _ShellMessageState extends State<_ShellMessage> {
                           ),
                         ),
                       ),
-                      icon: Icon(Icons.open_in_full_rounded, color: colors.textMuted),
+                      icon: Icon(LucideIcons.maximize2, color: colors.textMuted),
                     ),
                 ],
               ),
@@ -798,126 +751,103 @@ class _PermissionCardState extends State<PermissionCard> {
     final colors = context.colors;
     final req = widget.request;
     final riskHigh = req.riskLevel == 'high';
-    final col = riskHigh ? colors.danger : (req.riskLevel == 'medium' ? colors.warning : colors.primary);
+    final col = riskHigh ? colors.danger : (req.riskLevel == 'medium' ? colors.warning : colors.textMuted);
     final rem = _remaining;
     final expired = rem <= 0;
+    final off = _busy || expired;
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: col.withValues(alpha: 0.55)),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.textFaint),
       ),
-      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(
-            padding: const EdgeInsets.fromLTRB(14, 9, 10, 9),
-            color: col.withValues(alpha: 0.1),
-            child: Row(
-              children: [
-                Icon(riskHigh ? Icons.warning_amber_rounded : Icons.shield_outlined, size: 18, color: col),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '${req.action} permission',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: colors.text),
-                  ),
-                ),
-                Pill(label: req.riskLevel.toUpperCase(), color: col),
-                const SizedBox(width: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: expired ? colors.dangerSoft : colors.surfaceHigh,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    expired ? 'expired' : '${rem ~/ 60}:${(rem % 60).toString().padLeft(2, '0')}',
-                    style: monoStyle(context, size: 11.5, color: expired ? colors.danger : colors.text, weight: FontWeight.w700),
-                  ),
-                ),
-              ],
+          Row(
+            children: [
+              Icon(LucideIcons.shieldAlert, size: 17, color: col),
+              const SizedBox(width: 8),
+              Expanded(child: Text('${req.action} permission', style: TextStyle(fontSize: 15, color: colors.text))),
+              Pill(label: req.riskLevel.toUpperCase(), color: col),
+              const SizedBox(width: 8),
+              Text(
+                expired ? 'expired' : '${rem ~/ 60}:${(rem % 60).toString().padLeft(2, '0')}',
+                style: monoStyle(context, size: 12, color: expired ? colors.danger : colors.textMuted),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          for (final r in req.resources.take(4))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Text(r, maxLines: 2, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 12, color: colors.text)),
+            ),
+          if (req.resources.length > 4)
+            Text('+${req.resources.length - 4} more resources', style: TextStyle(fontSize: 12, color: colors.textMuted)),
+          if (req.message != null && req.message!.trim().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(req.message!, style: TextStyle(fontSize: 13, color: colors.textMuted, height: 1.35)),
+            ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: colors.textMuted, padding: EdgeInsets.zero),
+              onPressed: _details,
+              icon: const Icon(LucideIcons.info, size: 15),
+              label: const Text('Details', style: TextStyle(fontSize: 13)),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 10, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (req.resources.isNotEmpty)
-                  for (final r in req.resources.take(4))
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 3),
-                      child: Text(r, maxLines: 2, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 12, color: colors.text)),
-                    ),
-                if (req.resources.length > 4)
-                  Text('+${req.resources.length - 4} more resources', style: TextStyle(fontSize: 12, color: colors.textMuted)),
-                if (req.message != null && req.message!.trim().isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(req.message!, style: TextStyle(fontSize: 12.5, color: colors.textMuted, height: 1.35)),
-                  ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    TextButton.icon(
-                      style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6)),
-                      onPressed: _details,
-                      icon: const Icon(Icons.info_outline_rounded, size: 16),
-                      label: const Text('Details', style: TextStyle(fontSize: 12.5)),
-                    ),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        OutlinedButton(
-                          onPressed: _busy || expired ? null : () => _reply('reject'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: colors.danger,
-                            side: BorderSide(color: colors.danger.withValues(alpha: 0.5)),
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                            minimumSize: const Size(0, 36),
-                          ),
-                          child: const Text('Reject', style: TextStyle(fontSize: 12.5)),
-                        ),
-                        FilledButton(
-                          onPressed: _busy || expired ? null : () => _reply('once'),
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                            minimumSize: const Size(0, 36),
-                          ),
-                          child: const Text('Allow once', style: TextStyle(fontSize: 12.5)),
-                        ),
-                        OutlinedButton(
-                          onPressed: _busy || expired ? null : () => _reply('always'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: col,
-                            side: BorderSide(color: col),
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                            minimumSize: const Size(0, 36),
-                          ),
-                          child: const Text('Always', style: TextStyle(fontSize: 12.5)),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                if (expired)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text('This request timed out.', style: TextStyle(fontSize: 11.5, color: colors.textMuted)),
-                  ),
-              ],
-            ),
+          Row(
+            children: [
+              _AskButton(label: 'Reject', icon: LucideIcons.x, onPressed: off ? null : () => _reply('reject')),
+              const SizedBox(width: 8),
+              _AskButton(label: 'Always', icon: LucideIcons.shieldCheck, onPressed: off ? null : () => _reply('always')),
+              const SizedBox(width: 8),
+              _AskButton(label: 'Allow once', icon: LucideIcons.check, primary: true, onPressed: off ? null : () => _reply('once')),
+            ],
           ),
+          if (expired)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text('This request timed out.', style: TextStyle(fontSize: 12, color: colors.textMuted)),
+            ),
         ],
+      ),
+    );
+  }
+}
+
+/// Equal-width button for the approval card.
+class _AskButton extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final bool primary;
+  const _AskButton({required this.label, required this.icon, required this.onPressed, this.primary = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Expanded(
+      child: TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          backgroundColor: primary ? c.primary : c.surfaceRaised,
+          foregroundColor: primary ? c.onPrimary : c.text,
+          disabledBackgroundColor: c.surfaceRaised,
+          disabledForegroundColor: c.textFaint,
+          minimumSize: const Size(0, 44),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(icon, size: 15), const SizedBox(width: 6), Text(label, style: const TextStyle(fontSize: 13))]),
+        ),
       ),
     );
   }
@@ -1011,18 +941,19 @@ class _FormCardState extends State<FormCard> {
     final form = widget.form;
     final visibleFields = form.fields.where((f) => !f.hidden).toList();
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: colors.borderStrong),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.textFaint),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
+              Icon(LucideIcons.messageCircleQuestion, size: 17, color: colors.textMuted),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   form.title.isEmpty ? 'Question${visibleFields.length > 1 ? 's' : ''} from agent' : form.title,
@@ -1051,7 +982,8 @@ class _FormCardState extends State<FormCard> {
                 style: FilledButton.styleFrom(
                   backgroundColor: colors.primary,
                   foregroundColor: colors.onPrimary,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                  minimumSize: const Size(0, 44),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
                 ),
                 child: _busy
@@ -1143,8 +1075,8 @@ class _FormCardState extends State<FormCard> {
           children: [
             Icon(
               f.isMulti
-                  ? (selected ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded)
-                  : (selected ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded),
+                  ? (selected ? LucideIcons.squareCheck : LucideIcons.square)
+                  : (selected ? LucideIcons.circleDot : LucideIcons.circle),
               size: 19,
               color: selected ? colors.primary : colors.textMuted,
             ),

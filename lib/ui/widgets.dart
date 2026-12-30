@@ -6,6 +6,8 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 
 import '../core/theme.dart';
 import '../protocol/diff_parser.dart';
+import 'chat_style.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 /// HARVIS mark logo drawn from text glyphs (no bitmap needed).
 class HarvMark extends StatelessWidget {
@@ -247,9 +249,10 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     final lang = (widget.language ?? '').trim();
     final trimmed = widget.code.trimRight();
     final lineCount = '\n'.allMatches(trimmed).length + 1;
+    final chat = context.isChat;
     final content = SelectableText(
       trimmed,
-      style: monoStyle(context, size: 12, height: 1.4),
+      style: monoStyle(context, size: 12, height: chat ? 1.5 : 1.4),
     );
     Widget viewer = _wrap
         ? content
@@ -276,14 +279,20 @@ class _CodeBlockViewState extends State<CodeBlockView> {
             child: Row(
               children: [
                 Expanded(child: Text(lang.isEmpty ? 'code' : lang.toLowerCase(), style: monoStyle(context, size: 11, color: c.textMuted))),
+                if (chat)
+                  TextButton(
+                    style: TextButton.styleFrom(foregroundColor: c.secondary, minimumSize: const Size(48, 32), textStyle: const TextStyle(fontSize: 12)),
+                    onPressed: () => copyWithToast(context, widget.code, label: 'Code copied'),
+                    child: const Text('Copy'),
+                  ),
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   iconSize: 16,
                   tooltip: _wrap ? 'Horizontal scroll' : 'Wrap lines',
                   onPressed: () => setState(() => _wrap = !_wrap),
-                  icon: Icon(_wrap ? Icons.wrap_text_rounded : Icons.view_column_outlined, color: _wrap ? c.primary : c.textMuted),
+                  icon: Icon(chat ? (_wrap ? LucideIcons.wrapText : LucideIcons.moveHorizontal) : (_wrap ? Icons.wrap_text_rounded : Icons.view_column_outlined), color: _wrap ? c.primary : c.textMuted),
                 ),
-                IconButton(
+                if (!chat) IconButton(
                   visualDensity: VisualDensity.compact,
                   iconSize: 16,
                   tooltip: 'Copy',
@@ -295,13 +304,13 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                   iconSize: 17,
                   tooltip: 'Fullscreen',
                   onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FullscreenCodePage(code: widget.code, language: lang))),
-                  icon: Icon(Icons.open_in_full_rounded, color: c.textMuted),
+                  icon: Icon(chat ? LucideIcons.maximize2 : Icons.open_in_full_rounded, color: c.textMuted),
                 ),
               ],
             ),
           ),
           Padding(
-            padding: EdgeInsets.all(widget.dense ? 8 : 10),
+            padding: chat && !widget.dense ? const EdgeInsets.symmetric(horizontal: 12, vertical: 10) : EdgeInsets.all(widget.dense ? 8 : 10),
             child: viewer,
           ),
         ],
@@ -544,12 +553,13 @@ class MarkdownBlock extends StatelessWidget {
       tableCellsPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       horizontalRuleDecoration: BoxDecoration(border: Border(top: BorderSide(color: c.border))),
     );
+    final style = context.isChat ? _chatSheet(context, sheet) : sheet;
     final parts = splitFences(data);
     if (parts.every((p) => !p.code)) {
       return MarkdownBody(
         data: _stripTagsInMarkdownProse(data),
         selectable: selectable,
-        styleSheet: sheet,
+        styleSheet: style,
         onTapLink: (text, href, title) {
           if (href != null && href.isNotEmpty) copyWithToast(context, href, label: 'Link copied');
         },
@@ -565,12 +575,43 @@ class MarkdownBlock extends StatelessWidget {
             MarkdownBody(
               data: _stripTagsInMarkdownProse(p.text),
               selectable: selectable,
-              styleSheet: sheet,
+              styleSheet: style,
               onTapLink: (text, href, title) {
                 if (href != null && href.isNotEmpty) copyWithToast(context, href, label: 'Link copied');
               },
             ),
       ],
+    );
+  }
+
+  /// Serif prose with system-font headings and tables, as in the mockup.
+  MarkdownStyleSheet _chatSheet(BuildContext context, MarkdownStyleSheet base) {
+    final c = context.colors;
+    final prose = TextStyle(fontFamily: chatSerif, fontFamilyFallback: chatSerifFallback, fontSize: 17, height: 1.55, color: c.text);
+    final sans = TextStyle(fontFamily: chatSans, color: c.text, height: 1.3);
+    final line = BorderSide(color: c.border);
+    return base.copyWith(
+      p: prose,
+      pPadding: EdgeInsets.zero,
+      blockSpacing: 10,
+      h1: sans.copyWith(fontSize: 21, fontWeight: FontWeight.w600),
+      h2: sans.copyWith(fontSize: 19, fontWeight: FontWeight.w600),
+      h2Padding: const EdgeInsets.only(top: 10),
+      h3: sans.copyWith(fontSize: 15, fontWeight: FontWeight.w600),
+      h3Padding: const EdgeInsets.only(top: 8),
+      em: prose.copyWith(fontStyle: FontStyle.italic),
+      strong: prose.copyWith(fontWeight: FontWeight.w600),
+      a: prose.copyWith(color: c.secondary),
+      code: monoStyle(context, size: 13).copyWith(backgroundColor: c.surfaceRaised),
+      listBullet: prose,
+      listIndent: 22,
+      blockquote: prose.copyWith(color: c.textMuted),
+      blockquoteDecoration: BoxDecoration(border: Border(left: BorderSide(color: c.secondary, width: 3))),
+      blockquotePadding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
+      tableHead: sans.copyWith(fontSize: 13, fontWeight: FontWeight.w600),
+      tableBody: sans.copyWith(fontSize: 13, height: 1.4),
+      tableBorder: TableBorder(horizontalInside: line, bottom: line),
+      tableCellsPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
     );
   }
 }

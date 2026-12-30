@@ -12,6 +12,7 @@ import '../protocol/companion.dart';
 import 'harv_icons.dart';
 import 'indicators.dart';
 import 'widgets.dart';
+import 'chat_style.dart';
 
 /// HARVIS attachment card shown inline in assistant turns.
 class AttachmentCard extends StatefulWidget {
@@ -128,6 +129,7 @@ class _AttachmentCardState extends State<AttachmentCard> {
     final colors = context.colors;
     final record = widget.record;
     final summary = record.summary.trim();
+    final chat = context.isChat;
     // Material (not a decorated Container) so the tap ripple is visible.
     return Padding(
       padding: const EdgeInsets.only(top: 6, bottom: 2),
@@ -136,7 +138,7 @@ class _AttachmentCardState extends State<AttachmentCard> {
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: colors.border),
+          side: chat ? BorderSide.none : BorderSide(color: colors.border),
         ),
         child: InkWell(
           onTap: () => showAttachmentViewer(context, record, widget.client),
@@ -150,17 +152,17 @@ class _AttachmentCardState extends State<AttachmentCard> {
                 Row(
                   children: [
                     Container(
-                      width: 40,
-                      height: 40,
+                      width: chat ? 36 : 40,
+                      height: chat ? 36 : 40,
                       alignment: Alignment.center,
-                      decoration: ShapeDecoration(
+                      decoration: chat ? BoxDecoration(color: colors.surfaceRaised, borderRadius: BorderRadius.circular(8)) : ShapeDecoration(
                         color: colors.surfaceRaised,
                         shape: BeveledRectangleBorder(
                           borderRadius: const BorderRadius.only(topRight: Radius.circular(10)),
                           side: BorderSide(color: colors.borderStrong),
                         ),
                       ),
-                      child: HarvIcon(record.kind, size: 22, color: colors.primary),
+                      child: HarvIcon(record.kind, size: chat ? 17 : 22, color: chat ? colors.text : colors.primary),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -179,7 +181,7 @@ class _AttachmentCardState extends State<AttachmentCard> {
                             _subtitle(),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: monoStyle(context, size: 11.5, color: colors.textMuted),
+                            style: chat ? TextStyle(fontSize: 13, color: colors.textMuted) : monoStyle(context, size: 11.5, color: colors.textMuted),
                           ),
                         ],
                       ),
