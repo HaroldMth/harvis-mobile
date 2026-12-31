@@ -5,7 +5,6 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/theme.dart';
 import 'indicators.dart';
-import 'tool_cards.dart';
 import '../state/controller.dart';
 import '../state/turn_presenter.dart';
 import 'widgets.dart';

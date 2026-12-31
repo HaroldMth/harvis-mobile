@@ -382,21 +382,31 @@ class _DesktopPageState extends State<DesktopPage> {
                     color: colors.danger.withValues(alpha: 0.4),
                   ),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Icon(
-                      Icons.error_outline_rounded,
-                      color: colors.danger,
-                      size: 18,
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.error_outline_rounded,
+                          color: colors.danger,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Companion error: $_error',
+                            style: TextStyle(fontSize: 12.5, color: colors.text),
+                          ),
+                        ),
+                        TextButton(onPressed: _refresh, child: const Text('Retry')),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Companion error: $_error',
-                        style: TextStyle(fontSize: 12.5, color: colors.text),
-                      ),
+                    const SizedBox(height: 8),
+                    const PairingPromptNotice(
+                      message: 'Token rejected or missing? Re-pair the desktop companion.',
+                      prompt: 'Give me a fresh HARVIS Mobile pairing QR code and companion code.',
                     ),
-                    TextButton(onPressed: _refresh, child: const Text('Retry')),
                   ],
                 ),
               ),
@@ -1054,11 +1064,17 @@ Future<void> showDesktopControlSheet(BuildContext context) async {
               'Desktop control',
               subtitle: stats?.hostname ?? 'Companion connected',
             ),
-            if (error != null)
+            if (error != null) ...[
               Text(
                 'Companion error: $error',
                 style: TextStyle(fontSize: 12.5, color: colors.danger),
               ),
+              const SizedBox(height: 8),
+              const PairingPromptNotice(
+                message: 'Token rejected or missing? Re-pair the desktop companion.',
+                prompt: 'Give me a fresh HARVIS Mobile pairing QR code and companion code.',
+              ),
+            ],
             if (stats != null)
               Wrap(
                 spacing: 6,

@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'models.dart';
 import 'transport.dart';
 
 enum SimFault { none, protocolMismatch, revoked, offline }
+
+String _simHome() => Platform.environment['HOME'] ?? '/tmp';
 
 /// Offline sandbox transport implementing the full [OpenCodeTransport]
 /// contract with an in-memory OpenCode-like server. Used for standalone
@@ -44,7 +47,8 @@ class SimulatorTransport implements OpenCodeTransport {
   final List<String> _resolutionLog = [];
   String workspace;
 
-  SimulatorTransport({this.fault = SimFault.none, this.dropFirstEventStream = false, this.workspace = '/home/harold/HARVIS'}) {
+  SimulatorTransport({this.fault = SimFault.none, this.dropFirstEventStream = false, String? workspace})
+      : workspace = workspace ?? '${_simHome()}/HARVIS' {
     _seed();
   }
 
@@ -79,9 +83,9 @@ class SimulatorTransport implements OpenCodeTransport {
           tokens: const TokenUsage(input: 18420, output: 3120, reasoning: 1400, cacheRead: 96000),
         );
     final sessions = [
-      mk('ses_sim_home', 'Wire OpenCode transport + mobile shell', '/home/harold/HARVIS', 44),
-      mk('ses_sim_plan', 'Plan: desktop companion endpoints', '/home/harold/HARVIS', 190, agent: 'plan'),
-      mk('ses_sim_notes', 'Explain the SSE reconnect strategy', '/home/harold/harvis_mobile', 520),
+      mk('ses_sim_home', 'Wire OpenCode transport + mobile shell', workspace, 44),
+      mk('ses_sim_plan', 'Plan: desktop companion endpoints', workspace, 190, agent: 'plan'),
+      mk('ses_sim_notes', 'Explain the SSE reconnect strategy', '${_simHome()}/harvis_mobile', 520),
     ];
     for (final s in sessions) {
       _sessions[s.id] = s;
@@ -735,15 +739,15 @@ class SimulatorTransport implements OpenCodeTransport {
   Future<List<FileDiffInfo>> vcsDiff({String mode = 'working', String? directory, String? base}) => sessionDiff('ses_sim_home');
 
   @override
-  Future<List<WorktreeInfo>> listWorktrees(String projectID) async => const [
-        WorktreeInfo(directory: '/home/harold/HARVIS', strategy: 'root'),
-        WorktreeInfo(directory: '/home/harold/.harvis/worktrees/companion', strategy: 'git'),
+  Future<List<WorktreeInfo>> listWorktrees(String projectID) async => [
+        WorktreeInfo(directory: workspace, strategy: 'root'),
+        WorktreeInfo(directory: '${_simHome()}/.harvis/worktrees/companion', strategy: 'git'),
       ];
 
   @override
   Future<WorktreeInfo> createWorktree(String projectID, {String? branch, String? name, String? directory}) async {
     _checkFault();
-    final dir = directory ?? '/home/harold/.harvis/worktrees/${(name?.trim().isNotEmpty ?? false) ? name!.trim() : 'wt-${_idSeq + 1}'}';
+    final dir = directory ?? '${_simHome()}/.harvis/worktrees/${(name?.trim().isNotEmpty ?? false) ? name!.trim() : 'wt-${_idSeq + 1}'}';
     _emit('worktree.updated', {'projectID': projectID});
     return WorktreeInfo(directory: dir, strategy: 'git');
   }
@@ -827,7 +831,7 @@ class SimulatorTransport implements OpenCodeTransport {
 
   String _runSimCommand(String cmd) {
     if (cmd == 'ls') return 'README.md  brain/  tools/  tests/\r\n';
-    if (cmd == 'pwd') return '/home/harold/harvis_mobile\r\n';
+    if (cmd == 'pwd') return '${workspace}\r\n';
     if (cmd.startsWith('echo ')) return '${cmd.substring(5)}\r\n';
     if (cmd == 'whoami') return 'harold\r\n';
     if (cmd.startsWith('cat ')) {

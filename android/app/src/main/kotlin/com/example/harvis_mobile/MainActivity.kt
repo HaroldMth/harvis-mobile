@@ -9,6 +9,7 @@ class MainActivity : AudioServiceActivity() {
         super.configureFlutterEngine(flutterEngine)
         HyperIsland.register(flutterEngine, applicationContext)
         DeepLink.register(flutterEngine, intent)
+        AppUpdater.register(flutterEngine, applicationContext)
     }
 
     override fun onNewIntent(intent: Intent) {

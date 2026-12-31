@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../core/theme.dart';
@@ -171,6 +172,35 @@ class _PairingScreenState extends State<PairingScreen> {
     });
   }
 
+  Future<void> _pasteLink() async {
+    if (_busy) return;
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = (data?.text ?? '').trim();
+    if (!mounted) return;
+    if (raw.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Clipboard is empty. Copy the pairing link first.'), behavior: SnackBarBehavior.floating));
+      return;
+    }
+    final parsed = DeepLinkService.parse(raw) ?? _parsePairingPayload(raw);
+    if (parsed == null || (parsed['url'] ?? '').isEmpty || (parsed['code'] ?? '').isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Clipboard does not contain a HARVIS pairing link.'), behavior: SnackBarBehavior.floating));
+      return;
+    }
+    setState(() {
+      _url.text = parsed['url']!;
+      _code.text = parsed['code']!;
+      if (parsed['companion'] != null) {
+        _companionUrl.text = parsed['companion']!;
+        _showAdvanced = true;
+      }
+      if (parsed['ccode'] != null) _companionCode.text = parsed['ccode']!;
+      _error = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _submit();
+    });
+  }
+
   @override
   void dispose() {
     DeepLinkService.pending.removeListener(_applyDeepLink);
@@ -274,6 +304,11 @@ class _PairingScreenState extends State<PairingScreen> {
     setState(() {
       if (scanned['url'] != null) _url.text = scanned['url']!;
       if (scanned['code'] != null) _code.text = scanned['code']!;
+      if (scanned['companion'] != null) {
+        _companionUrl.text = scanned['companion']!;
+        _showAdvanced = true;
+      }
+      if (scanned['ccode'] != null) _companionCode.text = scanned['ccode']!;
       _error = null;
     });
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('QR code read. Review and connect.'), behavior: SnackBarBehavior.floating));
@@ -305,7 +340,9 @@ class _PairingScreenState extends State<PairingScreen> {
                   Text('Pair this device', textAlign: TextAlign.center, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: colors.text)),
                   const SizedBox(height: 4),
                   Text('Connect to OpenCode on your desktop. Ask HARVIS for a one-time code on the desktop, or scan the pairing QR.', textAlign: TextAlign.center, style: TextStyle(fontSize: 13.5, color: colors.textMuted, height: 1.4)),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 12),
+                  const PairingPromptNotice(),
+                  const SizedBox(height: 14),
                   if (err != null && !_busy) _ErrorBanner(result: err),
                   Panel(
                     padding: const EdgeInsets.all(14),
@@ -315,6 +352,11 @@ class _PairingScreenState extends State<PairingScreen> {
                         Row(
                           children: [
                             Expanded(child: Text('Connect', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: colors.text))),
+                            TextButton.icon(
+                              onPressed: _busy ? null : _pasteLink,
+                              icon: const Icon(Icons.content_paste_rounded, size: 18),
+                              label: const Text('Paste link'),
+                            ),
                             TextButton.icon(
                               onPressed: _busy ? null : _scanQr,
                               icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
@@ -592,17 +634,27 @@ class _QrScannerSheetState extends State<_QrScannerSheet> {
 /// Accepts `harvis://pair?...`, `opencode://pair?...`, or an http(s) link
 /// with `code=`/`url=` query parameters, or a plain `url|code` payload.
 Map<String, String>? _parsePairingPayload(String raw) {
-  final uri = Uri.tryParse(raw);
-  if (uri != null) {
-    final q = uri.queryParameters;
+  Map<String, String> build(Map<String, String> q) {
     final url = q['url'] ?? q['desktop'] ?? q['server'];
     final code = q['code'] ?? q['pair'] ?? q['pairing'];
-    if (url != null && code != null && code.trim().isNotEmpty) return {'url': url.trim(), 'code': code.trim()};
+    if (url == null || url.trim().isEmpty || code == null || code.trim().isEmpty) return const {};
+    final out = <String, String>{'url': url.trim(), 'code': code.trim()};
+    final companion = q['companion'] ?? q['companionUrl'];
+    final ccode = q['ccode'] ?? q['companionCode'];
+    if (companion != null && companion.trim().isNotEmpty) out['companion'] = companion.trim();
+    if (ccode != null && ccode.trim().isNotEmpty) out['ccode'] = ccode.trim();
+    return out;
+  }
+  final uri = Uri.tryParse(raw);
+  if (uri != null) {
+    final direct = build(uri.queryParameters);
+    if (direct.isNotEmpty) return direct;
     final frag = uri.fragment;
-    if (url == null && frag.isNotEmpty && frag.contains('=')) {
+    if (frag.isNotEmpty && frag.contains('=')) {
       final fu = Uri.tryParse('x://x?$frag');
-      if (fu != null && fu.queryParameters['url'] != null && fu.queryParameters['code'] != null) {
-        return {'url': fu.queryParameters['url']!.trim(), 'code': fu.queryParameters['code']!.trim()};
+      if (fu != null) {
+        final fromFrag = build(fu.queryParameters);
+        if (fromFrag.isNotEmpty) return fromFrag;
       }
     }
   }

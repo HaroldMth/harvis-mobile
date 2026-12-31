@@ -245,7 +245,7 @@ class _TerminalPageState extends State<TerminalPage> {
       // Fallback to default server shell if requested shell (e.g. fish) isn't installed.
       if (shellCmd != null) {
         try {
-          final pty = await t.createPty(command: null, cwd: effectiveCwd, directory: effectiveCwd, title: title ?? 'shell $_tabCounter');
+          final pty = await t.createPty(command: null, cwd: null, directory: effectiveCwd, title: title ?? 'shell $_tabCounter');
           final tab = _newTabObject(pty.id, pty.title.isEmpty ? 'shell $_tabCounter' : pty.title);
           final sock = await t.connectPty(pty.id, rows: 30, cols: 100, directory: effectiveCwd);
           _wire(tab, sock, t);
@@ -260,7 +260,8 @@ class _TerminalPageState extends State<TerminalPage> {
       }
       if (!mounted) return;
       setState(() => _loading = false);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not open terminal: $e'), behavior: SnackBarBehavior.floating));
+      final where = effectiveCwd.isEmpty ? 'desktop default folder' : effectiveCwd;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not open terminal (${shellCmd ?? 'default shell'} in $where): $e'), behavior: SnackBarBehavior.floating));
     }
   }
 

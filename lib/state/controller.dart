@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -76,6 +77,34 @@ class _PendingPair {
 
 /// Application state: profiles, connection lifecycle, sessions, message
 /// cache, live event reducer, permissions/forms, drafts and outbox.
+List<ModelInfo> _preferredModels(List<ModelInfo> input) {
+  final seen = <String>{};
+  final list = <ModelInfo>[];
+  for (final m in input) {
+    if (seen.add('${m.providerID}/${m.id}')) list.add(m);
+  }
+  int rank(ModelInfo m) {
+    final p = m.providerID.toLowerCase();
+    if (p == 'harvis') return 9;
+    if (p.contains('tokenharbor')) return 0;
+    if (p == 'opencode') return 1;
+    if (p.contains('omniroute')) return 2;
+    if (p.contains('openrouter')) return 3;
+    if (p.contains('freepi')) return 4;
+    return 5;
+  }
+  final hasWorking = list.any((m) => rank(m) < 9);
+  final out = hasWorking ? list.where((m) => rank(m) < 9).toList() : list;
+  out.sort((a, b) {
+    final r = rank(a).compareTo(rank(b));
+    if (r != 0) return r;
+    final p = a.providerID.compareTo(b.providerID);
+    if (p != 0) return p;
+    return a.name.compareTo(b.name);
+  });
+  return out;
+}
+
 class HarvController extends ChangeNotifier {
   final AppSettings settings;
   final ProfileStore profileStore;
@@ -163,7 +192,8 @@ Strict placement & safety rules:
     final dirs = <String>[];
     final m = RegExp(r'^(/home/[^/]+|/Users/[^/]+)').firstMatch(workspace);
     if (m != null) dirs.add(m.group(1)!);
-    if (!dirs.contains('/home/harold')) dirs.add('/home/harold');
+    final envHome = Platform.environment['HOME'];
+    if (envHome != null && envHome.isNotEmpty && !dirs.contains(envHome)) dirs.add(envHome);
     if (workspace.isNotEmpty && !dirs.contains(workspace)) dirs.add(workspace);
     return dirs;
   }
@@ -830,14 +860,17 @@ Strict placement & safety rules:
 
     final existing = _profileForUrl(base);
     final id = existing?.id ?? 'p_${base.hashCode.abs()}_${DateTime.now().millisecondsSinceEpoch}';
+    final newCompanionUrl = (companionUrl ?? '').trim();
+    final hasNewCompanion = newCompanionUrl.isNotEmpty;
     var p = ConnectionProfile(
       id: id,
       name: name.trim().isEmpty ? (existing?.name ?? 'Desktop') : name.trim(),
       baseUrl: base,
       token: resolvedToken,
       fingerprint: pin ?? existing?.fingerprint,
-      companionUrl: companionUrl ?? existing?.companionUrl,
-      companionToken: existing?.companionToken,
+      companionUrl: hasNewCompanion ? normalizeBaseUrl(newCompanionUrl) : existing?.companionUrl,
+      // A new pair link must never keep the stale token from the old pairing.
+      companionToken: hasNewCompanion ? null : existing?.companionToken,
       workspace: existing?.workspace ?? settings.workspace,
     );
 
@@ -861,14 +894,25 @@ Strict placement & safety rules:
       return lastPairingError!;
     }
 
-    if (companionUrl != null && companionUrl.trim().isNotEmpty && companionCode != null && companionCode.trim().isNotEmpty) {
-      try {
-        final cc = HarvCompanionClient(baseUrl: companionUrl.trim(), token: '');
-        final ct = await cc.pair(companionCode.trim(), name);
-        await cc.dispose();
-        if (ct.isNotEmpty) p = p.copyWith(companionUrl: normalizeBaseUrl(companionUrl), companionToken: ct);
-      } catch (_) {
-        // Companion is optional; pairing with OpenCode still succeeds.
+    if (hasNewCompanion) {
+      final ccCode = (companionCode ?? '').trim();
+      if (ccCode.isEmpty) {
+        lastError = 'Companion token cleared. Re-pair the Desktop companion to restore it.';
+      } else {
+        HarvCompanionClient? cc;
+        try {
+          cc = HarvCompanionClient(baseUrl: newCompanionUrl, token: '');
+          final ct = await cc.pair(ccCode, name);
+          if (ct.isNotEmpty) {
+            p = p.copyWith(companionUrl: normalizeBaseUrl(newCompanionUrl), companionToken: ct);
+          } else {
+            lastError = 'Companion pairing returned an empty token. Re-pair from the Desktop tab.';
+          }
+        } catch (e) {
+          lastError = 'Companion pairing failed: $e';
+        } finally {
+          await cc?.dispose();
+        }
       }
     }
 
@@ -1359,11 +1403,10 @@ Strict placement & safety rules:
       }
       if (models.isEmpty) {
         models = const [
-          ModelInfo(id: 'deepseek-v4.1-flash-1017', providerID: 'harvis', name: 'DeepSeek V4.1 Flash (HARVIS DL Pool)', contextLimit: 1000000, outputLimit: 65536),
-          ModelInfo(id: 'harvis-auto', providerID: 'harvis', name: 'HARVIS Auto Router (DL -> Groq -> Gemini)', contextLimit: 128000, outputLimit: 8192),
-          ModelInfo(id: 'gpt-oss-120b', providerID: 'harvis', name: 'GPT-OSS 120B (Groq)', contextLimit: 128000, outputLimit: 8192),
+          ModelInfo(id: 'deepseek-v4.1-flash-free', providerID: 'opencode', name: 'DeepSeek V4.1 Flash (OpenCode Free)', contextLimit: 1000000, outputLimit: 65536),
         ];
       }
+      models = _preferredModels(models);
       try {
         stats = await t.stats();
       } catch (_) {}

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../core/theme.dart';
+import '../services/updater.dart';
 import '../state/controller.dart';
 import 'chat.dart';
 import 'widgets.dart';
@@ -556,7 +557,9 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       ),
       const SizedBox(height: 10),
-      Center(child: Text('HARVIS Mobile · OpenCode remote · protocol opencode-mobile/1', style: monoStyle(context, size: 10.5, color: colors.textFaint))),
+      const _AppVersionPanel(),
+      const SizedBox(height: 10),
+      Center(child: Text('HARVIS Mobile v$kHarvisVersion · protocol opencode-mobile/1', style: monoStyle(context, size: 10.5, color: colors.textFaint))),
       const SizedBox(height: 8),
     ];
     return Scaffold(
@@ -632,6 +635,81 @@ class _SettingsPageState extends State<SettingsPage> {
             Text(id.label, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: palette.text, height: 1.15)),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _AppVersionPanel extends StatefulWidget {
+  const _AppVersionPanel();
+  @override
+  State<_AppVersionPanel> createState() => _AppVersionPanelState();
+}
+
+class _AppVersionPanelState extends State<_AppVersionPanel> {
+  bool _checking = false;
+  String? _status;
+
+  Future<void> _check() async {
+    setState(() {
+      _checking = true;
+      _status = null;
+    });
+    try {
+      final info = await AppUpdater.checkForUpdate();
+      if (!mounted) return;
+      if (info.available) {
+        setState(() {
+          _checking = false;
+          _status = 'Update available: v${info.latest}';
+        });
+        await AppUpdater.showUpdateDialog(context, info);
+      } else {
+        setState(() {
+          _checking = false;
+          _status = 'You are up to date (v${info.current}).';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _checking = false;
+        _status = 'Check failed: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.system_update_rounded, size: 18, color: colors.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('HARVIS App & Updates', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: colors.text)),
+                    Text('Version v$kHarvisVersion', style: monoStyle(context, size: 11.5, color: colors.textMuted)),
+                  ],
+                ),
+              ),
+              OutlinedButton(
+                onPressed: _checking ? null : _check,
+                child: Text(_checking ? 'Checking…' : 'Check for updates', style: const TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          if (_status != null) ...[
+            const SizedBox(height: 6),
+            Text(_status!, style: TextStyle(fontSize: 12, color: colors.textMuted)),
+          ],
+        ],
       ),
     );
   }
@@ -1085,7 +1163,7 @@ class _AudioTagsSheet extends StatefulWidget {
 
 class _AudioTagsSheetState extends State<_AudioTagsSheet> {
   final TextEditingController _sample = TextEditingController(
-    text: '[calm] Hey Harold... [curious] want me to test another Eleven v3 delivery tag?',
+    text: '[calm] Hey there... [curious] want me to test another Eleven v3 delivery tag?',
   );
 
   static const _groups = <String, List<String>>{

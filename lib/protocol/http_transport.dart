@@ -113,8 +113,18 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
       return await _request(method, path, query: _loc(directory, extra), body: body, headers: headers, raw: raw);
     } on TransportException catch (e) {
       final dir = directory?.trim() ?? '';
-      if (method != 'GET' || dir.isEmpty || e.isNetwork || e.isUnauthorized) rethrow;
-      return _request(method, path, query: extra, body: body, headers: headers, raw: raw);
+      if (dir.isEmpty || e.isNetwork || e.isUnauthorized) rethrow;
+      final isLocation = e.kind == TransportErrorKind.notFound || e.message.toLowerCase().contains('location');
+      if (!isLocation) rethrow;
+      // The saved workspace may not exist on this desktop. Retry on the
+      // server's default location and drop the stale cwd from the body.
+      Object? retryBody = body;
+      if (body is Map) {
+        final next = Map<String, dynamic>.from(body);
+        if (next['cwd'] == dir) next.remove('cwd');
+        retryBody = next;
+      }
+      return _request(method, path, query: extra, body: retryBody, headers: headers, raw: raw);
     }
   }
 
@@ -184,13 +194,46 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
     }
   }
 
+  static String _deepMessage(dynamic value, [int depth = 0]) {
+    if (depth > 5 || value == null) return '';
+    if (value is String) return value.trim();
+    if (value is List) {
+      for (final item in value) {
+        final m = _deepMessage(item, depth + 1);
+        if (m.isNotEmpty) return m;
+      }
+      return '';
+    }
+    if (value is Map) {
+      for (final key in const ['message', 'detail', 'details', 'error', 'cause', 'upstream', 'reason', 'body']) {
+        if (value.containsKey(key)) {
+          final m = _deepMessage(value[key], depth + 1);
+          if (m.isNotEmpty) return m;
+        }
+      }
+    }
+    return '';
+  }
+
   TransportException _mapError(int status, dynamic json, String text) {
     final map = asMap(json);
     final tag = map['_tag'] is String ? map['_tag'] as String : null;
-    var message = '';
-    if (map['message'] is String) message = map['message'] as String;
-    if (message.isEmpty && map['error'] is Map) message = '${asMap(map['error'])['message'] ?? ''}';
-    if (message.isEmpty) message = text.length > 200 ? text.substring(0, 200) : text;
+    var message = _deepMessage(map['message']);
+    if (message.isEmpty) message = _deepMessage(map['error']);
+    if (message.isEmpty) message = _deepMessage(map['detail']);
+    if (message.isEmpty) message = _deepMessage(map['cause']);
+    if (message.isEmpty) message = _deepMessage(json);
+    if (message.isEmpty) message = text.length > 300 ? text.substring(0, 300) : text;
+    // OpenCode hides upstream failures behind a generic sentence. Keep the raw
+    // response detail so the user sees the real provider error.
+    if (message.contains('Server failed to handle the request') || message.contains('Unexpected server error')) {
+      final raw = text.trim();
+      if (raw.isNotEmpty && raw.length <= 500 && !raw.contains(message)) {
+        message = '$message ($raw)';
+      } else if (raw.length > 500) {
+        message = '$message (${raw.substring(0, 500)})';
+      }
+    }
     if (status == 401 || status == 403) {
       return TransportException(message.isEmpty ? 'Authentication required' : message, TransportErrorKind.unauthorized, status: status, tag: tag);
     }
@@ -691,11 +734,13 @@ class HttpOpenCodeTransport implements OpenCodeTransport {
 
   @override
   Future<PtyInfo> createPty({String? command, List<String> args = const [], String? cwd, String? title, String? directory}) async {
+    final cleanCommand = command?.trim() ?? '';
+    final cleanCwd = cwd?.trim() ?? '';
     final r = await _requestLoc('POST', '/api/pty', directory: directory, body: {
-      if (command != null) 'command': command,
+      if (cleanCommand.isNotEmpty) 'command': cleanCommand,
       if (args.isNotEmpty) 'args': args,
-      if (cwd != null) 'cwd': cwd,
-      if (title != null) 'title': title,
+      if (cleanCwd.isNotEmpty) 'cwd': cleanCwd,
+      if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
     });
     return PtyInfo.fromJson(asMap(_data(r)));
   }

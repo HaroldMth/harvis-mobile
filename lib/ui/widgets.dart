@@ -943,3 +943,66 @@ String formatDuration(Duration d) {
   if (d.inHours > 0) return '${d.inHours}:$m:$s';
   return '$m:$s';
 }
+
+/// Compact copyable notice prompting the user to ask HARVIS for fresh pairing credentials.
+class PairingPromptNotice extends StatelessWidget {
+  final String message;
+  final String prompt;
+  final String buttonLabel;
+
+  const PairingPromptNotice({
+    super.key,
+    this.message = 'Need pairing creds? Ask HARVIS on your desktop or Telegram.',
+    this.prompt = 'Give me a fresh HARVIS Mobile pairing QR code and companion code.',
+    this.buttonLabel = 'Copy prompt',
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Material(
+      color: c.surfaceRaised,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () => copyWithToast(context, prompt, label: 'Pairing prompt copied'),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: c.border),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.content_copy_rounded, size: 16, color: c.primary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      message,
+                      style: TextStyle(fontSize: 12.5, color: c.text, height: 1.3),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Tap to copy: "$prompt"',
+                      style: TextStyle(fontSize: 11.5, color: c.textMuted, height: 1.3),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                buttonLabel,
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.primary),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
