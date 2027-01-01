@@ -1,17 +1,23 @@
 import '../protocol/attachments.dart';
 import '../protocol/models.dart';
+import 'tool_labels.dart';
 
 /// Represents a single tool invocation captured inside an assistant turn.
-class ToolStepItem {
+class ToolStepItem implements ToolStepItemLike {
   final String id;
+  @override
   final String name;
   final String status; // running | completed | error | streaming
   final String summary;
+  @override
   final Map<String, dynamic> input;
   final String outputText;
   final String? errorText;
   final String? imageDataUrl;
   final List<String> subCalls;
+  final Map<String, dynamic> metadata;
+  final int? created;
+  final int? completed;
 
   const ToolStepItem({
     required this.id,
@@ -23,10 +29,68 @@ class ToolStepItem {
     this.errorText,
     this.imageDataUrl,
     this.subCalls = const [],
+    this.metadata = const {},
+    this.created,
+    this.completed,
   });
 
   bool get isRunning => status == 'running' || status == 'streaming';
   bool get isError => status == 'error' || (errorText != null && errorText!.trim().isNotEmpty);
+
+  ToolCategory get category => toolCategory(name, input);
+  String get label => toolLabel(name, input, subCalls);
+  String? get filePath => filePathOf(input);
+  String? get command => commandOf(input);
+  int? get exitCode {
+    for (final key in const ['exitCode', 'exit_code', 'exit', 'returncode']) {
+      final v = metadata[key] ?? input[key];
+      if (v is num) return v.toInt();
+      if (v is String) {
+        final parsed = int.tryParse(v.trim());
+        if (parsed != null) return parsed;
+      }
+    }
+    return null;
+  }
+
+  Duration? get duration {
+    final start = created;
+    final end = completed;
+    if (start != null && end != null && end >= start) {
+      return Duration(milliseconds: end - start);
+    }
+    for (final key in const ['durationMs', 'duration_ms', 'elapsedMs']) {
+      final v = metadata[key];
+      if (v is num && v >= 0) return Duration(milliseconds: v.toInt());
+    }
+    final dur = metadata['duration'];
+    if (dur is num && dur >= 0) return Duration(milliseconds: (dur * 1000).round());
+    return null;
+  }
+
+  String get plainError => plainErrorText(errorText ?? outputText);
+  List<WebResult> get webResults => extractWebResults(name, outputText, input);
+  List<PlanItem> get planItems => extractPlanFromStep(name, outputText, input);
+}
+
+/// One ordered event in an assistant turn.
+sealed class TurnEvent {
+  const TurnEvent();
+}
+
+class ThoughtEvent extends TurnEvent {
+  final String text;
+  const ThoughtEvent(this.text);
+}
+
+class MessageEvent extends TurnEvent {
+  final String text;
+  const MessageEvent(this.text);
+}
+
+class ToolTurnEvent extends TurnEvent {
+  final ToolStepItem step;
+  const ToolTurnEvent(this.step);
 }
 
 /// Base class for turn-grouped items rendered in the mobile chat timeline.
@@ -55,6 +119,7 @@ class AssistantTurn extends TimelineTurn {
   final List<String> reasoningSteps;
   final List<ToolStepItem> toolSteps;
   final List<String> textBlocks;
+  final List<TurnEvent> events;
   final List<AttachmentRecord> attachments;
   final List<String> errors;
   final ModelRef? model;
@@ -64,6 +129,7 @@ class AssistantTurn extends TimelineTurn {
   final int? turnStartedAt;
   final int? completedAt;
   final String? outcome;
+  final TokenUsage? turnTokens;
 
   const AssistantTurn({
     required super.id,
@@ -73,6 +139,7 @@ class AssistantTurn extends TimelineTurn {
     required this.reasoningSteps,
     required this.toolSteps,
     required this.textBlocks,
+    this.events = const [],
     required this.attachments,
     required this.errors,
     this.model,
@@ -82,13 +149,51 @@ class AssistantTurn extends TimelineTurn {
     this.turnStartedAt,
     this.completedAt,
     this.outcome,
+    this.turnTokens,
   });
 
   String get fullText => textBlocks.join('\n\n').trim();
 
   String get speakText => fullText;
 
-  bool get hasTrace => reasoningSteps.isNotEmpty || toolSteps.isNotEmpty;
+  bool get hasTrace => reasoningSteps.isNotEmpty || toolSteps.isNotEmpty || events.isNotEmpty;
+
+  /// Events in the order they happened. Older turns built without [events]
+  /// fall back to thoughts, then tools, then text.
+  List<TurnEvent> get orderedEvents {
+    if (events.isNotEmpty) return events;
+    return [
+      for (final r in reasoningSteps) ThoughtEvent(r),
+      for (final s in toolSteps) ToolTurnEvent(s),
+      for (final t in textBlocks) MessageEvent(t),
+    ];
+  }
+
+  /// Latest plan checklist from plan tools in this turn.
+  List<PlanItem> get planItems {
+    for (var i = toolSteps.length - 1; i >= 0; i--) {
+      final items = toolSteps[i].planItems;
+      if (items.isNotEmpty) return items;
+    }
+    return const [];
+  }
+
+  /// Files changed in this turn, grouped by path, in event order.
+  Map<String, List<EditLine>> get changedFiles {
+    final out = <String, List<EditLine>>{};
+    for (final s in toolSteps) {
+      if (s.isError || s.isRunning) continue;
+      final changes = stepChanges(s);
+      if (changes.isEmpty) continue;
+      final path = s.filePath ?? s.name;
+      (out[path] ??= []).addAll(changes);
+    }
+    return out;
+  }
+
+  List<ToolStepItem> get shellSteps => toolSteps
+      .where((s) => s.category == ToolCategory.shell || s.command != null)
+      .toList();
 
   String get traceHeadline {
     if (running) {
@@ -100,13 +205,14 @@ class AssistantTurn extends TimelineTurn {
       }
       return 'Thinking…';
     }
+    if (toolSteps.isNotEmpty) {
+      final n = toolSteps.length;
+      if (n == 1) return toolSteps.last.summary;
+      return '$n steps · ${toolSteps.last.summary}';
+    }
     if (reasoningSteps.isNotEmpty) {
       final line = _firstLine(reasoningSteps.last, fallback: '');
       if (line.isNotEmpty) return line;
-    }
-    if (toolSteps.isNotEmpty) {
-      final n = toolSteps.length;
-      return '$n step${n == 1 ? '' : 's'} · ${toolSteps.last.summary}';
     }
     return 'Thought process';
   }
@@ -144,6 +250,7 @@ class TurnPresenter {
       final reasoningSteps = <String>[];
       final toolSteps = <ToolStepItem>[];
       final textBlocks = <String>[];
+      final events = <TurnEvent>[];
       final attachments = <AttachmentRecord>[];
       final seenAttIds = <String>{};
       final errors = <String>[];
@@ -151,12 +258,26 @@ class TurnPresenter {
       String? agent;
       int? completedAt;
       String? outcome;
+      TokenUsage? tokens;
 
       for (final m in buf) {
         if (m.id.isNotEmpty) messageIds.add(m.id);
         if (m.model != null) model = m.model;
         if (m.agent != null && m.agent!.isNotEmpty) agent = m.agent;
         if (m.completed != null) completedAt = m.completed;
+        final rawTokens = m.metadata['tokens'] ?? m.metadata['usage'];
+        if (rawTokens is Map) {
+          final parsed = TokenUsage.fromJson(rawTokens);
+          tokens = tokens == null
+              ? parsed
+              : TokenUsage(
+                  input: tokens.input + parsed.input,
+                  output: tokens.output + parsed.output,
+                  reasoning: tokens.reasoning + parsed.reasoning,
+                  cacheRead: tokens.cacheRead + parsed.cacheRead,
+                  cacheWrite: tokens.cacheWrite + parsed.cacheWrite,
+                );
+        }
 
         if (m.type == 'idle') {
           if (m.outcome != null && m.outcome != 'succeeded') {
@@ -167,7 +288,11 @@ class TurnPresenter {
           continue;
         }
         if (m.type == 'synthetic' || m.type == 'system') {
-          if (m.text.trim().isNotEmpty) reasoningSteps.add(m.text.trim());
+          final t = m.text.trim();
+          if (t.isNotEmpty) {
+            reasoningSteps.add(t);
+            events.add(ThoughtEvent(t));
+          }
           continue;
         }
         if (m.errorText != null && m.errorText!.trim().isNotEmpty) {
@@ -177,7 +302,10 @@ class TurnPresenter {
         for (final part in m.content) {
           if (part.type == 'reasoning') {
             final t = part.text.trim();
-            if (t.isNotEmpty) reasoningSteps.add(t);
+            if (t.isNotEmpty) {
+              reasoningSteps.add(t);
+              events.add(ThoughtEvent(t));
+            }
           } else if (part.type == 'tool') {
             final ts = part.toolState;
             final rawOut = ts?.outputText ?? '';
@@ -199,32 +327,39 @@ class TurnPresenter {
               for (final c in metaCalls) {
                 if (c is Map && c['tool'] != null) {
                   final toolName = '${c['tool']}';
-                  subCalls.add(toolName);
-                  // Also check attachment summaries if tool is harvis_send_attachment
+                  final subInput = c['input'] is Map ? asMap(c['input']) : const <String, dynamic>{};
+                  subCalls.add(toolLabel(toolName, subInput));
                 }
               }
             }
             final name = part.name ?? 'tool';
-            toolSteps.add(
-              ToolStepItem(
-                id: part.toolId ?? '${m.id}_tool_${toolSteps.length}',
-                name: name,
-                status: ts?.status ?? 'completed',
-                summary: _toolSummary(name, ts?.input ?? const {}, subCalls),
-                input: ts?.input ?? const {},
-                outputText: stripAttachmentMarkers(rawOut),
-                errorText: ts?.errorText,
-                imageDataUrl: ts?.imageDataUrl,
-                subCalls: subCalls,
-              ),
+            final input = ts?.input ?? const <String, dynamic>{};
+            final step = ToolStepItem(
+              id: part.toolId ?? '${m.id}_tool_${toolSteps.length}',
+              name: name,
+              status: ts?.status ?? 'completed',
+              summary: _toolSummary(name, input, subCalls),
+              input: input,
+              outputText: stripAttachmentMarkers(rawOut),
+              errorText: ts?.errorText,
+              imageDataUrl: ts?.imageDataUrl,
+              subCalls: subCalls,
+              metadata: ts?.metadata ?? const {},
+              created: ts?.created,
+              completed: ts?.completed,
             );
+            toolSteps.add(step);
+            events.add(ToolTurnEvent(step));
           } else {
             // Text part
             for (final att in parseInlineAttachments(part.text)) {
               if (seenAttIds.add(att.id)) attachments.add(att);
             }
             final cleaned = stripAttachmentMarkers(part.text).trim();
-            if (cleaned.isNotEmpty) textBlocks.add(cleaned);
+            if (cleaned.isNotEmpty) {
+              textBlocks.add(cleaned);
+              events.add(MessageEvent(cleaned));
+            }
           }
         }
       }
@@ -232,6 +367,7 @@ class TurnPresenter {
       final hasContent = reasoningSteps.isNotEmpty ||
           toolSteps.isNotEmpty ||
           textBlocks.isNotEmpty ||
+          events.isNotEmpty ||
           attachments.isNotEmpty ||
           errors.isNotEmpty ||
           (isTail && sessionRunning);
@@ -246,6 +382,7 @@ class TurnPresenter {
             reasoningSteps: reasoningSteps,
             toolSteps: toolSteps,
             textBlocks: textBlocks,
+            events: events,
             attachments: attachments,
             errors: errors,
             model: model,
@@ -255,6 +392,7 @@ class TurnPresenter {
             turnStartedAt: isTail ? turnStartedAt : null,
             completedAt: completedAt,
             outcome: outcome,
+            turnTokens: tokens,
           ),
         );
       }
@@ -286,27 +424,71 @@ class TurnPresenter {
   }
 
   static String _toolSummary(String name, Map<String, dynamic> input, List<String> subCalls) {
-    if (subCalls.isNotEmpty) {
-      return subCalls.map((s) => s.split('.').last).join(', ');
-    }
-    final cleanName = switch (name) {
-      'bash' => 'Shell',
-      'read' => 'Read file',
-      'edit' => 'Edit file',
-      'write' => 'Write file',
-      'grep' || 'glob' => 'Search files',
-      'websearch' => 'Web search',
-      'webfetch' => 'Fetch URL',
-      _ => name,
-    };
-    for (final k in const ['command', 'cmd', 'query', 'path', 'filePath', 'file_path', 'url', 'title', 'pattern', 'description']) {
-      final v = input[k];
-      if (v is String && v.trim().isNotEmpty) {
-        final single = v.trim().replaceAll(RegExp(r'\s+'), ' ');
-        final short = single.length > 48 ? '${single.substring(0, 47)}…' : single;
-        return '$cleanName · $short';
-      }
-    }
-    return cleanName;
+    return toolLabel(name, input, subCalls);
   }
+}
+
+/// One or more repeated tool calls shown as a single card ("Read 6 files").
+class ToolCallGroup {
+  final String label;
+  final List<ToolStepItem> steps;
+  final ToolCategory category;
+  const ToolCallGroup({required this.label, required this.steps, required this.category});
+}
+
+/// Collapses consecutive repeated tool calls of the same category into one group.
+/// Single calls stay as-is. Reads/edits use the noun "files"; shell calls "commands".
+List<Object> groupRepeatedToolEvents(List<TurnEvent> events) {
+  final out = <Object>[];
+  var i = 0;
+  while (i < events.length) {
+    final e = events[i];
+    if (e is! ToolTurnEvent) {
+      out.add(e);
+      i++;
+      continue;
+    }
+    final step = e.step;
+    final cat = step.category;
+    if (cat == ToolCategory.plan || cat == ToolCategory.image || cat == ToolCategory.media) {
+      out.add(e);
+      i++;
+      continue;
+    }
+    final run = <ToolStepItem>[step];
+    var j = i + 1;
+    while (j < events.length) {
+      final next = events[j];
+      if (next is! ToolTurnEvent) break;
+      if (next.step.category != cat) break;
+      // Same-name calls group; for shell/read/etc. keep consecutive same category together.
+      run.add(next.step);
+      j++;
+    }
+    if (run.length >= 2) {
+      final noun = switch (cat) {
+        ToolCategory.shell => 'command',
+        ToolCategory.web => 'page',
+        ToolCategory.read || ToolCategory.edit => 'file',
+        _ => 'step',
+      };
+      final verb = switch (cat) {
+        ToolCategory.read => 'Read',
+        ToolCategory.edit => 'Edited',
+        ToolCategory.shell => 'Ran',
+        ToolCategory.web => 'Fetched',
+        _ => 'Used',
+      };
+      out.add(ToolCallGroup(
+        label: '$verb ${run.length} ${noun}s',
+        steps: run,
+        category: cat,
+      ));
+      i = j;
+    } else {
+      out.add(e);
+      i++;
+    }
+  }
+  return out;
 }

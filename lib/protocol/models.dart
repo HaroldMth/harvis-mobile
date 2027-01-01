@@ -342,13 +342,19 @@ class ToolState {
     if (err != null) {
       errText = err is String ? err : _str(asMap(err)['message'], _str(asMap(err)['name'], 'Tool failed'));
     }
+    final time = asMap(m['time']);
+    final meta = m['metadata'] is Map ? asMap(m['metadata']) : const <String, dynamic>{};
+    final created = m['created'] ?? meta['created'] ?? time['created'] ?? time['start'];
+    final completed = m['completed'] ?? meta['completed'] ?? time['completed'] ?? time['end'];
     return ToolState(
       status: _str(m['status'], 'running'),
       inputText: _str(m['input']),
       input: m['input'] is Map ? asMap(m['input']) : const {},
-      metadata: m['metadata'] is Map ? asMap(m['metadata']) : const {},
+      metadata: meta,
       content: asList(m['content']).map(asMap).toList(),
       errorText: errText,
+      created: created is num ? created.toInt() : null,
+      completed: completed is num ? completed.toInt() : null,
     );
   }
 
