@@ -15,11 +15,17 @@ object DeepLink {
     private var channel: MethodChannel? = null
     private var initial: String? = null
     private var dartReady: Boolean = false
+    private var boundEngine: io.flutter.embedding.engine.FlutterEngine? = null
 
     fun register(engine: io.flutter.embedding.engine.FlutterEngine, intent: Intent?) {
         val ch = MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL)
         channel = ch
-        dartReady = false
+        // audio_service keeps one engine alive across activities. Dart's main()
+        // does not run again on it, so it will not call initialLink again.
+        if (boundEngine !== engine) {
+            boundEngine = engine
+            dartReady = false
+        }
         ch.setMethodCallHandler { call, result ->
             when (call.method) {
                 "initialLink" -> {
@@ -31,8 +37,10 @@ object DeepLink {
                 else -> result.notImplemented()
             }
         }
-        val link = linkFrom(intent)
-        if (link != null) initial = link
+        // An activity rebuilt from Recents gets its old intent again: skip it,
+        // the codes in it are already used.
+        val fromHistory = ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (!fromHistory) warm(intent)
     }
 
     /** Called from MainActivity.onNewIntent. */
@@ -40,9 +48,11 @@ object DeepLink {
         val link = linkFrom(intent) ?: return
         if (!dartReady || channel == null) {
             initial = link
+            intent?.data = null
             return
         }
         channel?.invokeMethod("onLink", link)
+        intent?.data = null
     }
 
     private fun linkFrom(intent: Intent?): String? {

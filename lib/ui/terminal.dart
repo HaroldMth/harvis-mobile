@@ -242,12 +242,13 @@ class _TerminalPageState extends State<TerminalPage> {
         _loading = false;
       });
     } catch (e) {
-      // Fallback to default server shell if requested shell (e.g. fish) isn't installed.
-      if (shellCmd != null) {
+      // Fall back to the server's own shell and folder: the preferred shell may not be
+      // installed, or the saved workspace may not exist on this desktop (both give HTTP 500).
+      {
         try {
-          final pty = await t.createPty(command: null, cwd: null, directory: effectiveCwd, title: title ?? 'shell $_tabCounter');
+          final pty = await t.createPty(command: null, cwd: null, directory: null, title: title ?? 'shell $_tabCounter');
           final tab = _newTabObject(pty.id, pty.title.isEmpty ? 'shell $_tabCounter' : pty.title);
-          final sock = await t.connectPty(pty.id, rows: 30, cols: 100, directory: effectiveCwd);
+          final sock = await t.connectPty(pty.id, rows: 30, cols: 100, directory: null);
           _wire(tab, sock, t);
           if (!mounted) return;
           setState(() {
@@ -285,7 +286,12 @@ class _TerminalPageState extends State<TerminalPage> {
     tab.dispose();
     try {
       if (t != null) await t.deletePty(tab.id, directory: dir);
-    } catch (_) {}
+    } catch (_) {
+      // Tabs opened by the fallback live in the server's default location.
+      try {
+        await t?.deletePty(tab.id, directory: null);
+      } catch (_) {}
+    }
   }
 
   void _closeAgentTab(String sid) {
