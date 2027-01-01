@@ -216,7 +216,7 @@ class _ChatIconButtonState extends State<ChatIconButton> with SingleTickerProvid
   }
 }
 
-bool chatStill(BuildContext context) => AppScope.read(context).settings.reduceMotion || MediaQuery.disableAnimationsOf(context);
+bool chatStill(BuildContext context) => (AppScope.maybeRead(context)?.settings.reduceMotion ?? false) || MediaQuery.disableAnimationsOf(context);
 
 /// A looping controller that stops when motion is reduced.
 abstract class _Looping<T extends StatefulWidget> extends State<T> with SingleTickerProviderStateMixin<T> {

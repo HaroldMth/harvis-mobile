@@ -1771,7 +1771,8 @@ Strict placement & safety rules:
   Future<void> _finishTurn(String sid) async {
     final wasRunning = runningSessions.remove(sid);
     final liveText = _liveText[sid];
-    turnStartedAt.remove(sid);
+    final startedAt = turnStartedAt.remove(sid);
+    final elapsedMs = startedAt == null ? 0 : DateTime.now().millisecondsSinceEpoch - startedAt;
     if (_agentTerminals.containsKey(sid)) {
       _writeAgentLog(sid, '\x1b[1;32m● Turn finished\x1b[0m\n', active: false);
     }
@@ -1779,12 +1780,14 @@ Strict placement & safety rules:
     if (wasRunning) {
       final match = sessions.where((s) => s.id == sid);
       final title = match.isEmpty ? 'Session' : match.first.displayTitle;
+      final took = elapsedMs >= 1000 ? ' after ${elapsedMs ~/ 1000}s' : '';
       _addNotification(
         'Turn complete',
-        '$title finished',
+        '$title finished$took',
         sessionId: sid,
         kind: 'complete',
-        notify: !appInForeground || sid != activeSessionId,
+        // Long tasks notify even when the app is open so the phone can buzz.
+        notify: !appInForeground || sid != activeSessionId || elapsedMs >= 30000,
       );
       if (settings.autoPlayTts && liveText != null && liveText.trim().isNotEmpty && sid == activeSessionId) {
         spokeLive = true;
@@ -2208,6 +2211,25 @@ Strict placement & safety rules:
     }
   }
 
+  /// Reverts the file changes of one reply using the server's revert endpoints.
+  Future<bool> revertReplyChanges(String sessionId, String messageID) async {
+    final t = _transport;
+    if (t == null) return false;
+    try {
+      final revert = await t.revertStage(sessionId, messageID, files: true);
+      await t.revertCommit(sessionId);
+      redoStack = [messageID];
+      if (sessionId == activeSessionId) sessionDiffs = revert.files;
+      _addNotification('Reply reverted', 'File changes from this reply were reverted');
+      await refreshActiveSession();
+      await refreshSessions();
+      return true;
+    } on TransportException catch (e) {
+      _reportError(e);
+      return false;
+    }
+  }
+
   Future<void> regenerateAssistantMessage(String sessionId, String assistantMessageId) async {
     final msgs = messagesFor(sessionId);
     final aIdx = msgs.indexWhere((m) => m.id == assistantMessageId);
@@ -2551,4 +2573,5 @@ class AppScope extends InheritedNotifier<HarvController> {
 
   static HarvController of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<AppScope>()!.notifier!;
   static HarvController read(BuildContext context) => context.getInheritedWidgetOfExactType<AppScope>()!.notifier!;
+  static HarvController? maybeRead(BuildContext context) => context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
 }

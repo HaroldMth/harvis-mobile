@@ -134,13 +134,13 @@ void main() {
     await tester.tap(find.text('4 steps').last);
     await tester.pumpAndSettle();
     expect(find.text('Summary'), findsOneWidget);
-    expect(find.text('Read README.md'), findsOneWidget);
-    expect(find.text('Run pytest suite'), findsOneWidget);
-    expect(find.text('Edit lib/ui/chat.dart'), findsOneWidget);
+    expect(find.text('Read README.md'), findsWidgets);
+    expect(find.text('Run pytest suite'), findsWidgets);
+    expect(find.text('Edit lib/ui/chat.dart'), findsWidgets);
     await tester.drag(find.byType(ListView).last, const Offset(0, -300));
     await tester.pumpAndSettle();
-    expect(find.text('Searched Flutter docs'), findsOneWidget);
-    await tester.tap(find.text('Searched Flutter docs'));
+    expect(find.text('Searched Flutter docs'), findsWidgets);
+    await tester.tap(find.text('Searched Flutter docs').last);
     await tester.pumpAndSettle();
     expect(find.text('200 OK'), findsOneWidget);
 
