@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 import '../core/theme.dart';
 
 /// Shared HARVIS version (keep in sync with pubspec.yaml and repo VERSION).
-const String kHarvisVersion = '1.0.3';
+const String kHarvisVersion = '1.0.4';
 const String _kLatestReleaseUrl =
     'https://api.github.com/repos/HaroldMth/harvis/releases/latest';
 
@@ -63,6 +63,9 @@ class AppUpdater {
       req.headers.set('Accept', 'application/vnd.github+json');
       req.headers.set('User-Agent', 'harvis-mobile/$kHarvisVersion');
       final resp = await req.close().timeout(const Duration(seconds: 12));
+      if (resp.statusCode == 403 || resp.statusCode == 429) {
+        throw const HttpException('GitHub limit reached. Try again later.');
+      }
       if (resp.statusCode != 200) {
         throw HttpException('GitHub returned HTTP ${resp.statusCode}');
       }
