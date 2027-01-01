@@ -862,6 +862,9 @@ Strict placement & safety rules:
     final id = existing?.id ?? 'p_${base.hashCode.abs()}_${DateTime.now().millisecondsSinceEpoch}';
     final newCompanionUrl = (companionUrl ?? '').trim();
     final hasNewCompanion = newCompanionUrl.isNotEmpty;
+    // The same URL can lead to a different desktop account, which cannot open the
+    // previous account's folder. Keep the folder only for the same credentials.
+    final keptFolder = existing != null && existing.token == resolvedToken ? existing.workspace : '';
     var p = ConnectionProfile(
       id: id,
       name: name.trim().isEmpty ? (existing?.name ?? 'Desktop') : name.trim(),
@@ -871,7 +874,7 @@ Strict placement & safety rules:
       companionUrl: hasNewCompanion ? normalizeBaseUrl(newCompanionUrl) : existing?.companionUrl,
       // A new pair link must never keep the stale token from the old pairing.
       companionToken: hasNewCompanion ? null : existing?.companionToken,
-      workspace: existing?.workspace ?? settings.workspace,
+      workspace: keptFolder,
     );
 
     final client = HttpOpenCodeTransport(baseUrl: base, token: resolvedToken, pinnedFingerprint: p.fingerprint);
@@ -920,6 +923,8 @@ Strict placement & safety rules:
     await profileStore.save(profiles);
     _pendingPair = null;
     await client.dispose();
+    // _attach falls back to the global folder, which may be another desktop's.
+    if (keptFolder.isEmpty) settings.setWorkspace('');
     await _attach(HttpOpenCodeTransport(baseUrl: base, token: p.token, pinnedFingerprint: p.fingerprint), p);
     return PairingResult.ok(p);
   }
