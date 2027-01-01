@@ -12,6 +12,7 @@ import 'indicators.dart';
 import 'tool_cards.dart';
 import '../protocol/models.dart';
 import '../state/controller.dart';
+import '../state/tool_labels.dart';
 import '../state/turn_presenter.dart';
 import 'attachment_viewer.dart';
 import 'rich_cards.dart';
@@ -335,10 +336,15 @@ class _AssistantTurnView extends StatelessWidget {
     final sid = sessionId ?? ctrl.activeSessionId;
     final copyText = _copyText();
     final speakText = turn.speakText;
-    final inlineImages = turn.toolSteps
-        .where((t) => t.imageDataUrl != null)
-        .map((t) => (t.name, t.imageDataUrl!))
-        .toList();
+    final compact = ctrl.settings.chatDensity == 'compact';
+    final showThoughts = ctrl.settings.showThoughts;
+    final events = groupRepeatedToolEvents(turn.orderedEvents);
+
+    Future<void> runWithConfirm(String title, String message, String prompt, String confirm) async {
+      if (sid == null || turn.running) return;
+      final ok = await confirmDialog(context, title: title, message: message, confirm: confirm);
+      if (ok == true) await ctrl.sendPrompt(prompt, sessionId: sid);
+    }
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -346,44 +352,67 @@ class _AssistantTurnView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (turn.reasoningSteps.isNotEmpty || turn.toolSteps.isNotEmpty)
-            StepGroup(
-              headline: turn.traceHeadline,
-              thoughts: turn.reasoningSteps,
-              steps: turn.toolSteps,
-              thinking: turn.running && turn.toolSteps.isEmpty && turn.textBlocks.isEmpty,
-              onDetails: () => showTurnSummarySheet(context, turn, onJumpDiff: onJumpDiff),
-              onRetry: sid == null || turn.running ? null : (s) => ctrl.sendPrompt('Retry the step that failed: ${s.summary}', sessionId: sid),
+          if (turn.running)
+            LiveTurnStatus(
+              step: turn.traceHeadline,
+              startedAtMs: turn.turnStartedAt,
             ),
-          if (turn.textBlocks.isEmpty && turn.running && !turn.hasTrace)
+          if (turn.toolSteps.length > 1)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => showTurnSummarySheet(context, turn, onJumpDiff: onJumpDiff),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    children: [
+                      Icon(LucideIcons.list, size: 14, color: c.textMuted),
+                      const SizedBox(width: 7),
+                      Text('${turn.toolSteps.length} steps', style: TextStyle(fontSize: 12.5, color: c.textMuted)),
+                      const SizedBox(width: 6),
+                      Icon(LucideIcons.chevronRight, size: 14, color: c.textFaint),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          if (turn.planItems.isNotEmpty)
+            PlanChecklistCard(items: turn.planItems, running: turn.running),
+          for (var i = 0; i < events.length; i++)
+            ..._eventWidgets(
+              context,
+              events[i],
+              live: turn.running && i == events.length - 1,
+              showThoughts: showThoughts,
+              compact: compact,
+              onDetails: () => showTurnSummarySheet(context, turn, onJumpDiff: onJumpDiff),
+              onOpenFile: onJumpDiff == null ? null : (p) => onJumpDiff!(p),
+              onRetry: sid == null || turn.running
+                  ? null
+                  : (s) => runWithConfirm(
+                        'Retry this step?',
+                        'HARVIS will run "${s.label}" again.',
+                        'Retry the step that failed: ${s.summary}',
+                        'Retry',
+                      ),
+              onRerun: (s) => runWithConfirm(
+                'Run this command again?',
+                'HARVIS will run: ${s.command ?? s.label}',
+                'Run this command again: ${s.command ?? s.summary}',
+                'Run again',
+              ),
+              onRunAction: (a) => runWithConfirm(
+                'Run "$a"?',
+                'HARVIS will send this command to your desktop.',
+                a,
+                'Run',
+              ),
+            ),
+          if (turn.textBlocks.isEmpty && turn.running && events.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 8),
               child: _StreamingTail(),
-            ),
-          for (final block in turn.textBlocks)
-            Padding(
-              padding: const EdgeInsets.only(top: 2, bottom: 6),
-              child: MarkdownBlock(block),
-            ),
-          for (final pair in inlineImages)
-            Padding(
-              padding: const EdgeInsets.only(top: 4, bottom: 6),
-              child: GestureDetector(
-                onTap: () {
-                  final bytes = _decodeDataUrl(pair.$2);
-                  if (bytes != null) {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => InteractiveImageViewer(bytes: bytes, title: pair.$1),
-                      ),
-                    );
-                  }
-                },
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: ConstrainedBox(constraints: const BoxConstraints(maxHeight: 280), child: PinchableImage(dataUrl: pair.$2, label: pair.$1)),
-                ),
-              ),
             ),
           for (final att in turn.attachments)
             AttachmentCard(record: att, client: ctrl.companion),
@@ -444,11 +473,83 @@ class _AssistantTurnView extends StatelessWidget {
                         !turn.primaryMessageId.startsWith('stream_'))
                     ? () => ctrl.forkActive(before: turn.primaryMessageId)
                     : null,
+                onRevertFiles: sid == null || turn.messageIds.isEmpty
+                    ? null
+                    : () async {
+                        final ok = await confirmDialog(
+                          context,
+                          title: 'Revert file changes?',
+                          message: 'This asks the desktop to revert the messages and file changes from this reply.',
+                          confirm: 'Revert',
+                          destructive: true,
+                        );
+                        if (ok == true) await ctrl.revertReplyChanges(sid, turn.messageIds.first);
+                      },
               ),
             ),
         ],
       ),
     );
+  }
+
+  List<Widget> _eventWidgets(
+    BuildContext context,
+    Object event, {
+    required bool live,
+    required bool showThoughts,
+    required bool compact,
+    required VoidCallback onDetails,
+    required ValueChanged<String>? onOpenFile,
+    required ValueChanged<ToolStepItem>? onRetry,
+    required ValueChanged<ToolStepItem>? onRerun,
+    required ValueChanged<String>? onRunAction,
+  }) {
+    if (event is ThoughtEvent) {
+      if (!showThoughts) return const [];
+      return [Padding(padding: const EdgeInsets.only(bottom: 4), child: ThoughtEventRow(text: event.text, live: live))];
+    }
+    if (event is MessageEvent) {
+      return [
+        Padding(
+          padding: const EdgeInsets.only(top: 2, bottom: 6),
+          child: MarkdownBlock(event.text),
+        ),
+      ];
+    }
+    if (event is ToolTurnEvent) {
+      return [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: ToolStepCard(
+            key: ValueKey(event.step.id),
+            step: event.step,
+            compact: compact,
+            onDetails: onDetails,
+            onRetry: onRetry,
+            onRerun: event.step.category == ToolCategory.shell ? onRerun : null,
+            onOpenFile: onOpenFile,
+            onRunAction: onRunAction,
+          ),
+        ),
+      ];
+    }
+    if (event is ToolCallGroup) {
+      return [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: RepeatedToolCard(
+            group: event,
+            compact: compact,
+            onDetails: onDetails,
+            onRetry: onRetry,
+            onRerun: onRerun,
+            onOpenFile: onOpenFile,
+            onRunAction: onRunAction,
+          ),
+        ),
+      ];
+    }
+    return const [];
   }
 }
 
@@ -797,7 +898,39 @@ class _PermissionCardState extends State<PermissionCard> {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          // Show exactly what will run or change, from the request metadata.
+          Builder(builder: (context) {
+            final meta = req.metadata;
+            final cmd = '${meta['command'] ?? meta['cmd'] ?? ''}'.trim();
+            final patch = '${meta['patch'] ?? meta['diff'] ?? ''}'.trim();
+            final path = '${meta['filePath'] ?? meta['file_path'] ?? meta['path'] ?? ''}'.trim();
+            final changes = patch.split('\n');
+            final added = changes.where((l) => l.startsWith('+') && !l.startsWith('+++')).length;
+            final removed = changes.where((l) => l.startsWith('-') && !l.startsWith('---')).length;
+            if (cmd.isEmpty && patch.isEmpty && path.isEmpty) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.only(top: 3, bottom: 2),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (cmd.isNotEmpty)
+                    Text('Will run: $cmd', maxLines: 2, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 11.5, color: colors.text)),
+                  if (path.isNotEmpty)
+                    Text('Will change: $path${patch.isNotEmpty ? ' (+$added −$removed)' : ''}', maxLines: 2, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 11.5, color: colors.text)),
+                ],
+              ),
+            );
+          }),
+          Row(
+            children: [
+              _AskButton(label: 'Reject', icon: LucideIcons.x, onPressed: off ? null : () => _reply('reject')),
+              const SizedBox(width: 8),
+              _AskButton(label: 'Always', icon: LucideIcons.shieldCheck, onPressed: off ? null : () => _reply('always')),
+              const SizedBox(width: 8),
+              _AskButton(label: 'Allow once', icon: LucideIcons.check, primary: true, onPressed: off ? null : () => _reply('once')),
+            ],
+          ),
+          const SizedBox(height: 4),
           for (final r in req.resources.take(4))
             Padding(
               padding: const EdgeInsets.only(bottom: 3),
@@ -818,15 +951,6 @@ class _PermissionCardState extends State<PermissionCard> {
               icon: const Icon(LucideIcons.info, size: 15),
               label: const Text('Details', style: TextStyle(fontSize: 13)),
             ),
-          ),
-          Row(
-            children: [
-              _AskButton(label: 'Reject', icon: LucideIcons.x, onPressed: off ? null : () => _reply('reject')),
-              const SizedBox(width: 8),
-              _AskButton(label: 'Always', icon: LucideIcons.shieldCheck, onPressed: off ? null : () => _reply('always')),
-              const SizedBox(width: 8),
-              _AskButton(label: 'Allow once', icon: LucideIcons.check, primary: true, onPressed: off ? null : () => _reply('once')),
-            ],
           ),
           if (expired)
             Padding(

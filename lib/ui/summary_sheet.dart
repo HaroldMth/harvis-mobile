@@ -75,6 +75,12 @@ class _TurnSummaryBodyState extends State<_TurnSummaryBody> {
         formatDuration(Duration(milliseconds: turn.completedAt! - turn.turnStartedAt!)),
       if (turn.toolSteps.isNotEmpty) '${turn.toolSteps.length} step${turn.toolSteps.length == 1 ? '' : 's'}',
     ];
+    final files = turn.changedFiles;
+    final shellSteps = turn.shellSteps;
+    final duration = (turn.turnStartedAt != null && turn.completedAt != null && turn.completedAt! > turn.turnStartedAt!)
+        ? Duration(milliseconds: turn.completedAt! - turn.turnStartedAt!)
+        : null;
+    final tokens = turn.turnTokens;
 
     return Column(
       children: [
@@ -112,6 +118,64 @@ class _TurnSummaryBodyState extends State<_TurnSummaryBody> {
           ),
         ),
         Divider(height: 1, color: colors.border),
+        if (files.isNotEmpty || shellSteps.isNotEmpty || duration != null || (tokens != null && tokens.total > 0))
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 4),
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.surfaceRaised,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: colors.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 14,
+                    runSpacing: 6,
+                    children: [
+                      if (duration != null) _SummaryStat(icon: LucideIcons.clock, label: 'Time', value: formatDuration(duration)),
+                      if (files.isNotEmpty) _SummaryStat(icon: LucideIcons.fileDiff, label: 'Files', value: '${files.length} changed'),
+                      if (shellSteps.isNotEmpty) _SummaryStat(icon: LucideIcons.terminal, label: 'Commands', value: '${shellSteps.length} run'),
+                      if (tokens != null && tokens.total > 0) _SummaryStat(icon: LucideIcons.hash, label: 'Tokens', value: '${tokens.total}'),
+                    ],
+                  ),
+                  if (files.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    for (final e in files.entries.take(6))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Row(
+                          children: [
+                            Expanded(child: Text(e.key, maxLines: 1, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 11.5, color: colors.text))),
+                            Text('+${e.value.where((l) => l.kind == 1).length}', style: TextStyle(fontSize: 11.5, color: colors.success)),
+                            const SizedBox(width: 5),
+                            Text('−${e.value.where((l) => l.kind == -1).length}', style: TextStyle(fontSize: 11.5, color: colors.danger)),
+                          ],
+                        ),
+                      ),
+                  ],
+                  if (shellSteps.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    for (final s in shellSteps.take(6))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(s.isError ? LucideIcons.triangleAlert : LucideIcons.check, size: 13, color: s.isError ? colors.danger : colors.textMuted),
+                            const SizedBox(width: 6),
+                            Expanded(child: Text(s.command ?? s.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: monoStyle(context, size: 11.5, color: colors.textMuted))),
+                            if (s.exitCode != null) Text('exit ${s.exitCode}', style: monoStyle(context, size: 10.5, color: s.exitCode == 0 ? colors.success : colors.danger)),
+                          ],
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ),
         Expanded(
           child: total == 0
               ? Center(
@@ -160,6 +224,27 @@ class _TurnSummaryBodyState extends State<_TurnSummaryBody> {
                   },
                 ),
         ),
+      ],
+    );
+  }
+}
+
+class _SummaryStat extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String value;
+  const _SummaryStat({required this.icon, required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 14, color: colors.textMuted),
+        const SizedBox(width: 5),
+        Text('$label: ', style: TextStyle(fontSize: 12, color: colors.textMuted)),
+        Text(value, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: colors.text)),
       ],
     );
   }

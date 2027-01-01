@@ -14,6 +14,7 @@ import '../core/theme.dart';
 import 'indicators.dart';
 import '../protocol/models.dart';
 import '../services/audio.dart';
+import '../state/chat_search.dart';
 import '../state/controller.dart';
 import '../state/turn_presenter.dart';
 import 'builtin_keyboard.dart';
@@ -542,6 +543,10 @@ class _ChatPaneState extends State<ChatPane> {
   bool _scrollScheduled = false;
   bool _userScrolledUp = false;
   bool _showJumpDown = false;
+  bool _showSearch = false;
+  String _chatQuery = '';
+  ChatSearchFilter _chatFilter = ChatSearchFilter.all;
+  final TextEditingController _chatSearchCtrl = TextEditingController();
 
   @override
   void dispose() {
@@ -635,6 +640,7 @@ class _ChatPaneState extends State<ChatPane> {
     final sid = c.activeSessionId;
     final session = c.activeSession;
     final turns = sid == null ? const <TimelineTurn>[] : c.turnsFor(sid);
+    final visibleTurns = filterTurns(turns, _chatQuery, _chatFilter);
     final showHome = widget.showHome;
 
     final tailLen = turns.isNotEmpty && turns.last is AssistantTurn
@@ -757,6 +763,22 @@ class _ChatPaneState extends State<ChatPane> {
                           onPressed: () => _showContextSheet(context, c, usage),
                           icon: SizedBox.square(dimension: 18, child: CircularProgressIndicator(value: frac.toDouble(), strokeWidth: 3, backgroundColor: colors.border, color: frac > 0.85 ? colors.danger : (frac > 0.65 ? colors.warning : colors.secondary))),
                         ),
+                      if (sid != null)
+                        IconButton(
+                          tooltip: _showSearch ? 'Close chat search' : 'Search this chat',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                          padding: EdgeInsets.zero,
+                          icon: Icon(LucideIcons.search, size: 18, color: _showSearch ? colors.primary : colors.text),
+                          onPressed: () => setState(() {
+                            _showSearch = !_showSearch;
+                            if (!_showSearch) {
+                              _chatSearchCtrl.clear();
+                              _chatQuery = '';
+                              _chatFilter = ChatSearchFilter.all;
+                            }
+                          }),
+                        ),
                       if (sid != null) IconButton( tooltip: 'Agent Terminal',
                           visualDensity: VisualDensity.compact,
                           constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
@@ -797,6 +819,43 @@ class _ChatPaneState extends State<ChatPane> {
             ),
           ),
           
+          if (_showSearch && sid != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: _chatSearchCtrl,
+                    decoration: InputDecoration(
+                      hintText: 'Search this chat…',
+                      prefixIcon: const Icon(LucideIcons.search, size: 17),
+                      suffixIcon: _chatQuery.isEmpty ? null : IconButton(tooltip: 'Clear search', icon: const Icon(LucideIcons.x, size: 16), onPressed: () { _chatSearchCtrl.clear(); setState(() => _chatQuery = ''); }),
+                      isDense: true,
+                    ),
+                    onChanged: (v) => setState(() => _chatQuery = v),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final f in const [
+                        (ChatSearchFilter.all, 'All'),
+                        (ChatSearchFilter.files, 'Files'),
+                        (ChatSearchFilter.commands, 'Commands'),
+                        (ChatSearchFilter.errors, 'Errors'),
+                      ])
+                        ChoiceChip(
+                          label: Text(f.$2, style: const TextStyle(fontSize: 11.5)),
+                          selected: _chatFilter == f.$1,
+                          onSelected: (_) => setState(() => _chatFilter = f.$1),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           if (c.phase == ConnectionPhase.offline) _OfflineBanner(controller: c),
           if (c.lastError != null && c.phase == ConnectionPhase.ready)
             Container(
@@ -841,13 +900,20 @@ class _ChatPaneState extends State<ChatPane> {
                           child: ListView.builder(
                             controller: _scroll,
                             padding: const EdgeInsets.fromLTRB(16, 14, 16, 22),
-                            itemCount: turns.isEmpty ? 1 : turns.length,
+                            itemCount: visibleTurns.isEmpty ? 1 : visibleTurns.length,
                             itemBuilder: (ctx, i) {
-                              if (turns.isEmpty) {
+                              if (visibleTurns.isEmpty) {
                                 if (c.messagesLoading(sid)) {
                                   return const Padding(
                                     padding: EdgeInsets.all(30),
                                     child: Center(child: HarvSpinner()),
+                                  );
+                                }
+                                if (turns.isNotEmpty && (_chatQuery.isNotEmpty || _chatFilter != ChatSearchFilter.all)) {
+                                  return EmptyState(
+                                    icon: Icons.search_off_rounded,
+                                    title: 'No matching turns',
+                                    subtitle: 'Try a different search or filter.',
                                   );
                                 }
                                 return EmptyState(
@@ -856,7 +922,7 @@ class _ChatPaneState extends State<ChatPane> {
                                   subtitle: 'Send a prompt below. The agent runs on ${c.serverInfo?.hostname ?? 'your desktop'} in ${c.workspace}.',
                                 );
                               }
-                              final t = turns[i];
+                              final t = visibleTurns[i];
                               return TurnTile(
                                 key: ValueKey('${sid}_${t.id}'),
                                 turn: t,
@@ -2081,13 +2147,26 @@ class _ComposerState extends State<_Composer> with WidgetsBindingObserver {
                             icon: HarvIcon((_listening || _recording) ? 'stop' : 'mic', size: 18, color: (_listening || _recording) ? colors.danger : colors.text),
                           ),
                         ),
-                        if (running && !canSend && !_sending)
-                          IconButton(tooltip: 'Stop turn', onPressed: () => c.interruptActive(), icon: _pop('stop', HarvIcon('stop', size: 18, color: colors.text)))
-                        else
+                        if (running)
+                          IconButton(
+                            tooltip: 'Stop turn',
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                            padding: EdgeInsets.zero,
+                            onPressed: () => c.interruptActive(),
+                            icon: _pop('stop', HarvIcon('stop', size: 18, color: colors.danger)),
+                          ),
+                        if (canSend)
+                          IconButton(
+                            tooltip: _delivery == 'queue' && running ? 'Queue message' : 'Send',
+                            onPressed: _send,
+                            icon: HarvIcon(_sending ? 'wait' : 'send', size: 20, color: colors.text),
+                          )
+                        else if (!running)
                           IconButton(
                             tooltip: 'Send',
-                            onPressed: canSend ? _send : () => _focus.requestFocus(),
-                            icon: HarvIcon(_sending ? 'wait' : 'send', size: 20, color: canSend ? colors.text : colors.textMuted),
+                            onPressed: () => _focus.requestFocus(),
+                            icon: HarvIcon('send', size: 20, color: colors.textMuted),
                           ),
                       ]),
                     ]),

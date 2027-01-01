@@ -93,6 +93,7 @@ class TurnFooterBar extends StatelessWidget {
   final VoidCallback? onOpenSummary;
   final VoidCallback? onFork;
   final VoidCallback? onUndo;
+  final VoidCallback? onRevertFiles;
 
   const TurnFooterBar({
     super.key,
@@ -105,6 +106,7 @@ class TurnFooterBar extends StatelessWidget {
     this.onOpenSummary,
     this.onFork,
     this.onUndo,
+    this.onRevertFiles,
   });
 
   @override
@@ -149,6 +151,7 @@ class TurnFooterBar extends StatelessWidget {
                       item(LucideIcons.clipboard, 'Copy whole reply', onCopy),
                       item(LucideIcons.list, 'Step summary', turn.hasTrace ? onOpenSummary : null),
                       item(LucideIcons.gitFork, 'Fork from here', onFork),
+                      item(LucideIcons.fileDiff, 'Revert file changes', onRevertFiles),
                       item(LucideIcons.undo2, 'Undo from here', onUndo),
                     ]);
                   });

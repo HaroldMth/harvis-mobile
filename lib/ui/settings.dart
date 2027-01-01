@@ -125,6 +125,23 @@ class _SettingsPageState extends State<SettingsPage> {
             _LiveAppearancePreview(colors: colors, textScale: s.textScale),
             const SizedBox(height: 6),
             SwitchListTile(contentPadding: EdgeInsets.zero, dense: true, title: const Text('Reduce motion', style: TextStyle(fontSize: 13.5)), subtitle: Text('Fewer animated transitions', style: TextStyle(fontSize: 12, color: colors.textMuted)), value: s.reduceMotion, onChanged: s.setReduceMotion),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text('Work view', style: TextStyle(fontSize: 13.5)),
+              subtitle: Text('Detailed shows full previews. Compact shows shorter previews.', style: TextStyle(fontSize: 12, color: colors.textMuted, height: 1.3)),
+              trailing: SegmentedButton<String>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                segments: const [
+                  ButtonSegment(value: 'detailed', label: Text('Detailed', style: TextStyle(fontSize: 11.5))),
+                  ButtonSegment(value: 'compact', label: Text('Compact', style: TextStyle(fontSize: 11.5))),
+                ],
+                selected: {s.chatDensity},
+                onSelectionChanged: (v) => s.setChatDensity(v.first),
+              ),
+            ),
+            SwitchListTile(contentPadding: EdgeInsets.zero, dense: true, title: const Text('Show thoughts', style: TextStyle(fontSize: 13.5)), subtitle: Text('Show model thinking in the work timeline', style: TextStyle(fontSize: 12, color: colors.textMuted)), value: s.showThoughts, onChanged: s.setShowThoughts),
           ],
         ),
       ),

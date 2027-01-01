@@ -25,6 +25,8 @@ class AppSettings extends ChangeNotifier {
   bool notificationsEnabled;
   bool mediaNotification;
   bool reduceMotion;
+  String chatDensity; // detailed | compact
+  bool showThoughts;
   bool useBuiltinKeyboard;
   String preferredShell;
   double terminalFontSize;
@@ -52,6 +54,8 @@ class AppSettings extends ChangeNotifier {
     required this.notificationsEnabled,
     required this.mediaNotification,
     required this.reduceMotion,
+    required this.chatDensity,
+    required this.showThoughts,
     required this.useBuiltinKeyboard,
     required this.preferredShell,
     required this.terminalFontSize,
@@ -78,6 +82,8 @@ class AppSettings extends ChangeNotifier {
   static const _kNotify = 'harvis.notifications';
   static const _kMediaNotify = 'harvis.mediaNotification.v2';
   static const _kReduce = 'harvis.reduceMotion';
+  static const _kDensity = 'harvis.chatDensity';
+  static const _kThoughts = 'harvis.showThoughts';
   static const _kBuiltinKeyboard = 'harvis.builtinKeyboard';
   static const _kPreferredShell = 'harvis.preferredShell';
   static const _kTerminalFont = 'harvis.terminalFontSize';
@@ -121,6 +127,8 @@ class AppSettings extends ChangeNotifier {
       notificationsEnabled: p.getBool(_kNotify) ?? true,
       mediaNotification: p.getBool(_kMediaNotify) ?? true,
       reduceMotion: p.getBool(_kReduce) ?? false,
+      chatDensity: p.getString(_kDensity) == 'compact' ? 'compact' : 'detailed',
+      showThoughts: p.getBool(_kThoughts) ?? true,
       useBuiltinKeyboard: p.getBool(_kBuiltinKeyboard) ?? false,
       preferredShell: p.getString(_kPreferredShell) ?? 'fish',
       terminalFontSize: (p.getDouble(_kTerminalFont) ?? 12.5).clamp(9.0, 24.0),
@@ -149,6 +157,8 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setBool(_kNotify, notificationsEnabled);
     await _prefs.setBool(_kMediaNotify, mediaNotification);
     await _prefs.setBool(_kReduce, reduceMotion);
+    await _prefs.setString(_kDensity, chatDensity);
+    await _prefs.setBool(_kThoughts, showThoughts);
     await _prefs.setBool(_kBuiltinKeyboard, useBuiltinKeyboard);
     await _prefs.setString(_kPreferredShell, preferredShell);
     await _prefs.setDouble(_kTerminalFont, terminalFontSize);
@@ -240,6 +250,18 @@ class AppSettings extends ChangeNotifier {
 
   void setReduceMotion(bool on) {
     reduceMotion = on;
+    notifyListeners();
+    _save();
+  }
+
+  void setChatDensity(String v) {
+    chatDensity = v == 'compact' ? 'compact' : 'detailed';
+    notifyListeners();
+    _save();
+  }
+
+  void setShowThoughts(bool on) {
+    showThoughts = on;
     notifyListeners();
     _save();
   }
