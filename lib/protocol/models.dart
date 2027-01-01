@@ -406,6 +406,7 @@ class ContentPart {
   final String? name; // tool name
   final String? toolId;
   final ToolState? toolState;
+  final int? durationMs; // how long a thought took, when the server says
 
   const ContentPart({
     required this.type,
@@ -413,6 +414,7 @@ class ContentPart {
     this.name,
     this.toolId,
     this.toolState,
+    this.durationMs,
   });
 
   factory ContentPart.fromJson(dynamic v) {
@@ -426,7 +428,13 @@ class ContentPart {
         toolState: ToolState.fromJson(m['state']),
       );
     }
-    return ContentPart(type: type == 'reasoning' ? 'reasoning' : 'text', text: _str(m['text']));
+    final time = asMap(m['time']);
+    final from = time['created'], to = time['completed'];
+    return ContentPart(
+      type: type == 'reasoning' ? 'reasoning' : 'text',
+      text: _str(m['text']),
+      durationMs: from is num && to is num && to >= from ? (to - from).toInt() : null,
+    );
   }
 
   ContentPart copyWith({String? text, ToolState? toolState}) => ContentPart(
@@ -435,6 +443,7 @@ class ContentPart {
         name: name,
         toolId: toolId,
         toolState: toolState ?? this.toolState,
+        durationMs: durationMs,
       );
 }
 

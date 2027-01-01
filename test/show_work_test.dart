@@ -13,6 +13,20 @@ ToolStepItem step(String id, String name, {Map<String, dynamic> input = const {}
     ToolStepItem(id: id, name: name, status: status, summary: toolLabel(name, input), input: input, outputText: out, errorText: err, metadata: meta);
 
 void main() {
+  test('revert starts at the prompt of the latest reply only', () {
+    const msgs = [
+      SessionMessage(id: 'u1', type: 'user', created: 1),
+      SessionMessage(id: 'a1', type: 'assistant', created: 2),
+      SessionMessage(id: 'u2', type: 'user', created: 3),
+      SessionMessage(id: 'a2', type: 'assistant', created: 4),
+      SessionMessage(id: 'a3', type: 'assistant', created: 5),
+    ];
+    expect(revertBoundaryFor(msgs, ['a2', 'a3']), 'u2');
+    expect(revertBoundaryFor(msgs, ['a1']), isNull);
+    expect(revertBoundaryFor(msgs, ['missing']), isNull);
+    expect(revertBoundaryFor(msgs, const []), isNull);
+  });
+
   test('tool labels use plain words and fall back to Used name', () {
     expect(toolLabel('read', {'filePath': '/tmp/app/file.py'}), 'Read file.py');
     expect(toolLabel('bash', {'command': 'git status'}), 'Ran git status');
@@ -65,6 +79,27 @@ void main() {
     expect(grouped.length, 3);
     expect((grouped[1] as ToolCallGroup).label, 'Read 3 files');
     expect((grouped[1] as ToolCallGroup).steps.length, 3);
+  });
+
+  test('mixed calls group between messages and the running one stays visible', () {
+    final grouped = groupRepeatedToolEvents([
+      const ThoughtEvent('look', durationMs: 11000),
+      const MessageEvent('Hey'),
+      ToolTurnEvent(step('1', 'read', input: {'filePath': 'a.py'})),
+      ToolTurnEvent(step('2', 'bash', input: {'command': 'ls'})),
+      const MessageEvent('Heads up'),
+      ToolTurnEvent(step('3', 'read', input: {'filePath': 'b.py'})),
+      ToolTurnEvent(step('4', 'read', input: {'filePath': 'file.py'}, status: 'running')),
+    ]);
+    expect(grouped.length, 6);
+    expect((grouped[2] as ToolCallGroup).label, 'Executed 2 tools');
+    expect((grouped.last as ToolTurnEvent).step.id, '4');
+    expect(inProgressLabel('Read file.py'), 'Reading file.py');
+  });
+
+  test('a thought keeps the time the server reports', () {
+    final part = ContentPart.fromJson({'type': 'reasoning', 'text': 'x', 'time': {'created': 1000, 'completed': 12000}});
+    expect(part.durationMs, 11000);
   });
 
   test('web results and plan checklists come from real tool output', () {

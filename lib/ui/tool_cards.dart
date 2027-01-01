@@ -314,7 +314,8 @@ class _ToolStepCardState extends State<ToolStepCard> {
     final removed = diff.where((l) => l.kind == -1).length;
     final path = s.filePath ?? '';
     final file = path.split(RegExp(r'[/\\]')).last;
-    final name = s.summary.isNotEmpty ? s.summary : s.label;
+    final done = s.summary.isNotEmpty ? s.summary : s.label;
+    final name = s.isRunning ? inProgressLabel(done) : done;
     final small = TextStyle(fontSize: 12, color: s.isError ? c.danger : c.textMuted);
     final duration = s.duration ?? _took[s.id];
 
@@ -834,7 +835,8 @@ class _LiveTurnStatusState extends State<LiveTurnStatus> {
 class ThoughtEventRow extends StatefulWidget {
   final String text;
   final bool live;
-  const ThoughtEventRow({super.key, required this.text, this.live = false});
+  final int? durationMs;
+  const ThoughtEventRow({super.key, required this.text, this.live = false, this.durationMs});
   @override
   State<ThoughtEventRow> createState() => _ThoughtEventRowState();
 }
@@ -845,8 +847,12 @@ class _ThoughtEventRowState extends State<ThoughtEventRow> {
   Widget build(BuildContext context) {
     final c = context.colors;
     final open = _open ?? widget.live;
-    final first = widget.text.split('\n').map((l) => l.replaceFirst(RegExp(r'^[#*>\-\s]+'), '').trim()).firstWhere((l) => l.isNotEmpty, orElse: () => 'Thought');
-    final title = first.length > 64 ? '${first.substring(0, 63)}…' : first;
+    final ms = widget.durationMs;
+    final title = widget.live
+        ? 'Thinking'
+        : ms == null
+            ? 'Thought'
+            : 'Thought for ${formatShortDuration(Duration(milliseconds: ms < 1000 ? 1000 : ms))}';
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Column(
@@ -863,7 +869,7 @@ class _ThoughtEventRowState extends State<ThoughtEventRow> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      widget.live ? 'Thinking: $title' : 'Thought: $title',
+                      title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 13, color: c.textMuted, fontStyle: FontStyle.italic),

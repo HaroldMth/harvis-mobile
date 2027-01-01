@@ -338,7 +338,12 @@ class _AssistantTurnView extends StatelessWidget {
     final speakText = turn.speakText;
     final compact = ctrl.settings.chatDensity == 'compact';
     final showThoughts = ctrl.settings.showThoughts;
-    final events = groupRepeatedToolEvents(turn.orderedEvents);
+    // Hidden thoughts must not split a run of tool calls.
+    final events = groupRepeatedToolEvents([
+      for (final e in turn.orderedEvents)
+        if (showThoughts || e is! ThoughtEvent) e,
+    ]);
+    final revertBoundary = sid == null ? null : revertBoundaryFor(ctrl.messagesFor(sid), turn.messageIds);
 
     Future<void> runWithConfirm(String title, String message, String prompt, String confirm) async {
       if (sid == null || turn.running) return;
@@ -352,31 +357,6 @@ class _AssistantTurnView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (turn.running)
-            LiveTurnStatus(
-              step: turn.traceHeadline,
-              startedAtMs: turn.turnStartedAt,
-            ),
-          if (turn.toolSteps.length > 1)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: () => showTurnSummarySheet(context, turn, onJumpDiff: onJumpDiff),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Row(
-                    children: [
-                      Icon(LucideIcons.list, size: 14, color: c.textMuted),
-                      const SizedBox(width: 7),
-                      Text('${turn.toolSteps.length} steps', style: TextStyle(fontSize: 12.5, color: c.textMuted)),
-                      const SizedBox(width: 6),
-                      Icon(LucideIcons.chevronRight, size: 14, color: c.textFaint),
-                    ],
-                  ),
-                ),
-              ),
-            ),
           if (turn.planItems.isNotEmpty)
             PlanChecklistCard(items: turn.planItems, running: turn.running),
           for (var i = 0; i < events.length; i++)
@@ -427,11 +407,9 @@ class _AssistantTurnView extends StatelessWidget {
               ),
               child: Text(err, style: monoStyle(context, size: 12, color: c.danger, height: 1.4)),
             ),
-          if (turn.running && !turn.toolSteps.any((t) => t.isRunning) && (turn.textBlocks.isNotEmpty || turn.toolSteps.isNotEmpty))
-            const Padding(
-              padding: EdgeInsets.only(top: 6),
-              child: _StreamingTail(),
-            ),
+          // Elapsed time sits under the latest step, not above the reply.
+          if (turn.running)
+            LiveTurnStatus(step: 'Working', startedAtMs: turn.turnStartedAt),
           if (!turn.running &&
               (copyText.isNotEmpty ||
                   turn.hasTrace ||
@@ -473,17 +451,17 @@ class _AssistantTurnView extends StatelessWidget {
                         !turn.primaryMessageId.startsWith('stream_'))
                     ? () => ctrl.forkActive(before: turn.primaryMessageId)
                     : null,
-                onRevertFiles: sid == null || turn.messageIds.isEmpty
+                onRevertFiles: sid == null || turn.running || revertBoundary == null
                     ? null
                     : () async {
                         final ok = await confirmDialog(
                           context,
                           title: 'Revert file changes?',
-                          message: 'This asks the desktop to revert the messages and file changes from this reply.',
+                          message: 'Restores the files this reply changed, then permanently removes your last message and this reply from the chat. Files are only restored in Git projects.',
                           confirm: 'Revert',
                           destructive: true,
                         );
-                        if (ok == true) await ctrl.revertReplyChanges(sid, turn.messageIds.first);
+                        if (ok == true) await ctrl.revertReplyChanges(sid, revertBoundary);
                       },
               ),
             ),
@@ -506,7 +484,7 @@ class _AssistantTurnView extends StatelessWidget {
   }) {
     if (event is ThoughtEvent) {
       if (!showThoughts) return const [];
-      return [Padding(padding: const EdgeInsets.only(bottom: 4), child: ThoughtEventRow(text: event.text, live: live))];
+      return [Padding(padding: const EdgeInsets.only(bottom: 4), child: ThoughtEventRow(text: event.text, live: live, durationMs: event.durationMs))];
     }
     if (event is MessageEvent) {
       return [

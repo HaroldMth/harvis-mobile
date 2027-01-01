@@ -2214,11 +2214,18 @@ Strict placement & safety rules:
   /// Reverts the file changes of one reply using the server's revert endpoints.
   Future<bool> revertReplyChanges(String sessionId, String messageID) async {
     final t = _transport;
-    if (t == null) return false;
+    if (t == null || runningSessions.contains(sessionId)) return false;
     try {
       final revert = await t.revertStage(sessionId, messageID, files: true);
+      if (revert.files.isEmpty) {
+        // Nothing to restore (for example, not a Git project): keep the chat.
+        await t.revertClear(sessionId);
+        _addNotification('Nothing reverted', 'No file changes could be restored, so the chat was kept');
+        return false;
+      }
       await t.revertCommit(sessionId);
-      redoStack = [messageID];
+      // A committed revert cannot be redone.
+      redoStack.clear();
       if (sessionId == activeSessionId) sessionDiffs = revert.files;
       _addNotification('Reply reverted', 'File changes from this reply were reverted');
       await refreshActiveSession();

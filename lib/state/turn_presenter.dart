@@ -80,7 +80,8 @@ sealed class TurnEvent {
 
 class ThoughtEvent extends TurnEvent {
   final String text;
-  const ThoughtEvent(this.text);
+  final int? durationMs;
+  const ThoughtEvent(this.text, {this.durationMs});
 }
 
 class MessageEvent extends TurnEvent {
@@ -228,6 +229,21 @@ class AssistantTurn extends TimelineTurn {
   }
 }
 
+/// The message to revert to so that a whole reply is undone: the user message
+/// that started it. The server restores files changed after that message and
+/// deletes it and everything later, so only the latest reply qualifies.
+String? revertBoundaryFor(List<SessionMessage> messages, List<String> replyIds) {
+  if (replyIds.isEmpty) return null;
+  final first = messages.indexWhere((m) => m.id == replyIds.first);
+  if (first < 0 || messages.skip(first).any((m) => m.type == 'user')) return null;
+  for (var i = first - 1; i >= 0; i--) {
+    if (messages[i].type == 'user') {
+      return messages[i].id.startsWith('msg_local_') ? null : messages[i].id;
+    }
+  }
+  return null;
+}
+
 /// Converts raw [SessionMessage] records into grouped [TimelineTurn] items so
 /// intermediate assistant steps (e.g. tool calls every 2 steps) never spawn
 /// duplicate footer action rows.
@@ -304,7 +320,7 @@ class TurnPresenter {
             final t = part.text.trim();
             if (t.isNotEmpty) {
               reasoningSteps.add(t);
-              events.add(ThoughtEvent(t));
+              events.add(ThoughtEvent(t, durationMs: part.durationMs));
             }
           } else if (part.type == 'tool') {
             final ts = part.toolState;
@@ -436,6 +452,13 @@ class ToolCallGroup {
   const ToolCallGroup({required this.label, required this.steps, required this.category});
 }
 
+/// Running calls stay visible by themselves, as do cards worth seeing unopened.
+bool _standsAlone(ToolStepItem s) =>
+    s.isRunning ||
+    s.category == ToolCategory.plan ||
+    s.category == ToolCategory.image ||
+    s.category == ToolCategory.media;
+
 /// Collapses consecutive repeated tool calls of the same category into one group.
 /// Single calls stay as-is. Reads/edits use the noun "files"; shell calls "commands".
 List<Object> groupRepeatedToolEvents(List<TurnEvent> events) {
@@ -449,8 +472,7 @@ List<Object> groupRepeatedToolEvents(List<TurnEvent> events) {
       continue;
     }
     final step = e.step;
-    final cat = step.category;
-    if (cat == ToolCategory.plan || cat == ToolCategory.image || cat == ToolCategory.media) {
+    if (_standsAlone(step)) {
       out.add(e);
       i++;
       continue;
@@ -459,12 +481,12 @@ List<Object> groupRepeatedToolEvents(List<TurnEvent> events) {
     var j = i + 1;
     while (j < events.length) {
       final next = events[j];
-      if (next is! ToolTurnEvent) break;
-      if (next.step.category != cat) break;
-      // Same-name calls group; for shell/read/etc. keep consecutive same category together.
+      if (next is! ToolTurnEvent || _standsAlone(next.step)) break;
       run.add(next.step);
       j++;
     }
+    final sameKind = run.every((s) => s.category == step.category);
+    final cat = sameKind ? step.category : ToolCategory.other;
     if (run.length >= 2) {
       final noun = switch (cat) {
         ToolCategory.shell => 'command',
@@ -480,7 +502,7 @@ List<Object> groupRepeatedToolEvents(List<TurnEvent> events) {
         _ => 'Used',
       };
       out.add(ToolCallGroup(
-        label: '$verb ${run.length} ${noun}s',
+        label: cat == ToolCategory.other ? 'Executed ${run.length} tools' : '$verb ${run.length} ${noun}s',
         steps: run,
         category: cat,
       ));

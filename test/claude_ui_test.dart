@@ -128,10 +128,14 @@ void main() {
     expect(find.byTooltip('Regenerate'), findsOneWidget);
     expect(find.byTooltip('Share'), findsOneWidget);
     expect(find.byType(AttachmentCard), findsNothing);
-    expect(find.textContaining('4 steps'), findsWidgets);
+    // The four calls sit together in the timeline, with no header above them.
+    expect(find.text('Executed 4 tools'), findsOneWidget);
+    expect(find.text('4 steps'), findsNothing);
 
-    // Tap collapsed steps header to open the Claude-style Summary timeline sheet.
-    await tester.tap(find.text('4 steps').last);
+    // The summary sheet opens from the footer menu.
+    await tester.tap(find.byTooltip('More actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Step summary'));
     await tester.pumpAndSettle();
     expect(find.text('Summary'), findsOneWidget);
     expect(find.text('Read README.md'), findsWidgets);

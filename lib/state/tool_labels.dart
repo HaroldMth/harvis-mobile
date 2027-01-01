@@ -495,3 +495,18 @@ List<PlanItem> extractPlanFromStep(String name, String output, Map<String, dynam
   }
   return out;
 }
+
+/// "Read file.py" becomes "Reading file.py" while the call is still running.
+String inProgressLabel(String label) {
+  const verbs = {
+    'Read': 'Reading', 'Wrote': 'Writing', 'Edited': 'Editing', 'Moved': 'Moving',
+    'Deleted': 'Deleting', 'Ran': 'Running', 'Applied': 'Applying', 'Searched': 'Searching',
+    'Listed': 'Listing', 'Fetched': 'Fetching', 'Browsed': 'Browsing', 'Opened': 'Opening',
+    'Created': 'Creating', 'Updated': 'Updating', 'Used': 'Using', 'Played': 'Playing',
+    'Set': 'Setting', 'Took': 'Taking', 'Sent': 'Sending', 'Closed': 'Closing',
+  };
+  final space = label.indexOf(' ');
+  final first = space < 0 ? label : label.substring(0, space);
+  final now = verbs[first];
+  return now == null ? label : '$now${label.substring(first.length)}';
+}
